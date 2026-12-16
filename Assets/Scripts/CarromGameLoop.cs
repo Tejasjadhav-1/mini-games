@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
@@ -36,10 +37,23 @@ namespace Carrom
         public LineRenderer aimLine;
         public Transform strikerRing;
 
-        [Header("Tuning")]
-        public float maxShotImpulse = 26f;
-        public float minDragDistance = 0.25f;
-        public float maxDragDistance = 2.6f;
+        [Header("Shot Force & Aiming")]
+        [Tooltip("Global multiplier applied to all striker shots.")]
+        [Range(0.25f, 3f)] public float shotForceMultiplier = 1f;
+        [Tooltip("Minimum impulse applied on a light flick.")]
+        [Range(1f, 20f)] public float minShotImpulse = 4.5f;
+        [Tooltip("Maximum impulse applied at full pull-back.")]
+        [Range(10f, 60f)] public float maxShotImpulse = 26f;
+        [Tooltip("Minimum drag distance (world units) required to fire a shot.")]
+        [Range(0.05f, 1f)] public float minDragDistance = 0.25f;
+        [Tooltip("Drag distance (world units) that reaches 100% shot force.")]
+        [Range(0.8f, 5f)] public float maxDragDistance = 2.6f;
+
+        [Header("AI Shot Force")]
+        [Range(0.1f, 1f)] public float aiMinPower = 0.4f;
+        [Range(0.2f, 1f)] public float aiMaxPower = 0.9f;
+
+        [Header("Board & Settle Tuning")]
         public float settleSpeedThreshold = 0.06f;
         public float baselineLimitX = 2.05f;
         public float playerBaselineZ = -2.75f;
@@ -49,6 +63,9 @@ namespace Carrom
         public TurnPhase Phase { get; private set; } = TurnPhase.Positioning;
         public bool IsPlayerTurn { get; private set; } = true;
         public bool VersusAi { get; set; } = true;
+        public bool IsOnlineMode { get; private set; }
+        public bool IsLocalPlayerHost => !IsOnlineMode || (Unity.Netcode.NetworkManager.Singleton != null && Unity.Netcode.NetworkManager.Singleton.IsServer);
+        public bool CanLocalPlayerAct => !IsOnlineMode ? (IsPlayerTurn || !VersusAi) : (IsLocalPlayerHost ? IsPlayerTurn : !IsPlayerTurn);
 
         public int WhiteRemaining { get; private set; } = 9;
         public int BlackRemaining { get; private set; } = 9;
@@ -104,11 +121,6 @@ namespace Carrom
         {
             if (State == GameState.Title)
             {
-                var kb = Keyboard.current;
-                if (kb != null && kb.anyKey.wasPressedThisFrame)
-                {
-                    StartRun();
-                }
                 return;
             }
 
@@ -121,7 +133,7 @@ namespace Carrom
                     return;
                 }
 
-                if ((IsPlayerTurn || !VersusAi) && (Phase == TurnPhase.Positioning || Phase == TurnPhase.Aiming))
+                if (CanLocalPlayerAct && (Phase == TurnPhase.Positioning || Phase == TurnPhase.Aiming))
                 {
                     HandlePlayerInput();
                 }
@@ -139,14 +151,67 @@ namespace Carrom
         public void StartRun()
         {
             if (State != GameState.Title) return;
+            IsOnlineMode = false;
+            VersusAi = true;
             AudioSynth.Instance?.PlayUiClick();
             SetState(GameState.Playing);
-            CarromCameraRig.Instance?.SetGameplayMode(true);
+            CarromCameraRig.Instance?.SetGameplayMode(true, false);
             IsPlayerTurn = true;
             Phase = TurnPhase.Positioning;
             PositionStrikerForTurn(true);
             StatusBanner = "YOUR TURN — DRAG BACK TO SHOOT";
             HudDirty?.Invoke();
+        }
+
+        public void StartOnlineAsHost(string joinCode)
+        {
+            IsOnlineMode = true;
+            VersusAi = false;
+            AudioSynth.Instance?.PlayUiClick();
+            SetState(GameState.Playing);
+            CarromCameraRig.Instance?.SetGameplayMode(true, false);
+            IsPlayerTurn = true;
+            Phase = TurnPhase.Positioning;
+            PositionStrikerForTurn(true);
+            StatusBanner = $"ROOM {joinCode} — WHITE TURN (HOST)";
+            PublishNetState();
+            HudDirty?.Invoke();
+        }
+
+        public void StartOnlineAsClient()
+        {
+            IsOnlineMode = true;
+            VersusAi = false;
+            AudioSynth.Instance?.PlayUiClick();
+            SetState(GameState.Playing);
+            CarromCameraRig.Instance?.SetGameplayMode(true, true);
+            HudDirty?.Invoke();
+        }
+
+        public void ApplyNetworkState(
+            GameState netState, TurnPhase netPhase, bool isHostTurn,
+            int whiteRem, int blackRem, int queenOwner, bool hostWon, string banner)
+        {
+            if (IsLocalPlayerHost) return;
+            bool stateChanged = State != netState;
+            State = netState;
+            Phase = netPhase;
+            IsPlayerTurn = isHostTurn;
+            WhiteRemaining = whiteRem;
+            BlackRemaining = blackRem;
+            QueenOwner = queenOwner;
+            PlayerWon = !hostWon; // Client is Black
+            StatusBanner = banner;
+            if (stateChanged) StateChanged?.Invoke(State);
+            HudDirty?.Invoke();
+        }
+
+        private void PublishNetState()
+        {
+            if (!IsOnlineMode || !IsLocalPlayerHost) return;
+            CarromNetworkGame.Instance?.PublishHostState(
+                State, Phase, IsPlayerTurn,
+                WhiteRemaining, BlackRemaining, QueenOwner, PlayerWon, StatusBanner);
         }
 
         public void Pause()
@@ -172,6 +237,7 @@ namespace Carrom
             Time.timeScale = 1f;
             AudioSynth.Instance?.SetPausedDuck(false);
             AudioSynth.Instance?.PlayUiClick();
+            _ = CarromSessionController.Instance?.LeaveSessionAsync();
             SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
         }
 
@@ -183,6 +249,7 @@ namespace Carrom
             CarromVfx.Instance?.EmitWinConfetti(Vector3.zero);
             _ = CarromLiveBootstrap.Instance?.RecordMatchResultAsync(true);
             SetState(GameState.Ended);
+            PublishNetState();
         }
 
         public void Lose()
@@ -192,13 +259,21 @@ namespace Carrom
             AudioSynth.Instance?.PlayUiClick();
             _ = CarromLiveBootstrap.Instance?.RecordMatchResultAsync(false);
             SetState(GameState.Ended);
+            PublishNetState();
         }
 
         public void SetBaselineNormalized(float normalized01)
         {
             if (State != GameState.Playing || Phase != TurnPhase.Positioning) return;
-            if (!IsPlayerTurn && VersusAi) return;
-            _baselineX = Mathf.Lerp(-baselineLimitX, baselineLimitX, Mathf.Clamp01(normalized01));
+            if (!CanLocalPlayerAct) return;
+            float n = IsOnlineMode && !IsLocalPlayerHost ? 1f - Mathf.Clamp01(normalized01) : Mathf.Clamp01(normalized01);
+            float targetX = Mathf.Lerp(-baselineLimitX, baselineLimitX, n);
+            if (IsOnlineMode && !IsLocalPlayerHost)
+            {
+                CarromNetworkGame.Instance?.SubmitBaselineRpc(targetX);
+                return;
+            }
+            _baselineX = targetX;
             UpdateStrikerPlacement();
         }
 
@@ -226,11 +301,13 @@ namespace Carrom
             if (aimLine != null) aimLine.enabled = false;
             if (strikerRing != null) strikerRing.gameObject.SetActive(false);
 
+            float impulse = Mathf.Lerp(minShotImpulse, maxShotImpulse, power01) * shotForceMultiplier;
             striker.Rb.isKinematic = false;
-            striker.Rb.AddForce(direction * (power01 * maxShotImpulse), ForceMode.Impulse);
+            striker.Rb.AddForce(direction * impulse, ForceMode.Impulse);
             AudioSynth.Instance?.PlayWoodClack(0.45f + power01 * 0.4f);
 
             Phase = TurnPhase.Simulating;
+            PublishNetState();
             _pocketedThisTurn.Clear();
             StartCoroutine(WaitForSettleRoutine());
         }
@@ -252,8 +329,17 @@ namespace Carrom
                 if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) move += 1f;
                 if (Mathf.Abs(move) > 0.01f)
                 {
-                    _baselineX = Mathf.Clamp(_baselineX + move * 3.2f * Time.deltaTime, -baselineLimitX, baselineLimitX);
-                    UpdateStrikerPlacement();
+                    float dirSign = (IsOnlineMode && !IsLocalPlayerHost) ? -1f : 1f;
+                    float nextX = Mathf.Clamp(_baselineX + move * dirSign * 3.2f * Time.deltaTime, -baselineLimitX, baselineLimitX);
+                    if (IsOnlineMode && !IsLocalPlayerHost)
+                    {
+                        CarromNetworkGame.Instance?.SubmitBaselineRpc(nextX);
+                    }
+                    else
+                    {
+                        _baselineX = nextX;
+                        UpdateStrikerPlacement();
+                    }
                     HudDirty?.Invoke();
                 }
             }
@@ -261,13 +347,15 @@ namespace Carrom
             var mouse = Mouse.current;
             if (mouse == null || Camera.main == null) return;
 
-            if (mouse.leftButton.wasPressedThisFrame && Phase == TurnPhase.Positioning)
+            bool pointerOverUi = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
+
+            if (!pointerOverUi && mouse.leftButton.wasPressedThisFrame && Phase == TurnPhase.Positioning)
             {
                 if (TryGetBoardPoint(mouse.position.ReadValue(), out Vector3 hitPt))
                 {
                     float dist = Vector2.Distance(new Vector2(hitPt.x, hitPt.z),
                         new Vector2(striker.transform.position.x, striker.transform.position.z));
-                    if (dist <= 0.85f && IsStrikerPlacementValid())
+                    if (dist <= 0.75f && IsStrikerPlacementValid())
                     {
                         _isDraggingAim = true;
                         Phase = TurnPhase.Aiming;
@@ -296,7 +384,16 @@ namespace Carrom
                 if (dist >= minDragDistance)
                 {
                     float power = Mathf.Clamp01((dist - minDragDistance) / (maxDragDistance - minDragDistance));
-                    FireShot(pull.normalized, Mathf.Max(0.18f, power));
+                    float clampedPower = Mathf.Max(0.18f, power);
+                    if (IsOnlineMode && !IsLocalPlayerHost)
+                    {
+                        Phase = TurnPhase.Simulating;
+                        CarromNetworkGame.Instance?.SubmitShotRpc(pull.normalized, clampedPower);
+                    }
+                    else
+                    {
+                        FireShot(pull.normalized, clampedPower);
+                    }
                 }
                 else
                 {
@@ -347,7 +444,7 @@ namespace Carrom
                 if (c == null || c.IsPocketed || !c.gameObject.activeInHierarchy) continue;
                 float d = Vector2.Distance(new Vector2(pos.x, pos.z),
                     new Vector2(c.transform.position.x, c.transform.position.z));
-                if (d < 0.50f) return false;
+                if (d < 0.46f) return false;
             }
             return true;
         }
@@ -511,16 +608,18 @@ namespace Carrom
                     : (VersusAi ? "AI THINKING..." : "BLACK'S TURN — DRAG BACK TO SHOOT");
             }
 
-            HudDirty?.Invoke();
-
-            if (!nextPlayerTurn && VersusAi)
+            if (!nextPlayerTurn && VersusAi && !IsOnlineMode)
             {
                 Phase = TurnPhase.AiThinking;
+                PublishNetState();
+                HudDirty?.Invoke();
                 StartCoroutine(AiTurnRoutine());
             }
             else
             {
                 Phase = TurnPhase.Positioning;
+                PublishNetState();
+                HudDirty?.Invoke();
             }
         }
 
@@ -618,7 +717,9 @@ namespace Carrom
                 bestShotDir = (Vector3.zero - striker.transform.position).normalized;
             }
 
-            float power = Mathf.Clamp(0.55f + UnityEngine.Random.Range(-0.1f, 0.25f), 0.4f, 0.9f);
+            float minP = Mathf.Min(aiMinPower, aiMaxPower);
+            float maxP = Mathf.Max(aiMinPower, aiMaxPower);
+            float power = UnityEngine.Random.Range(minP, maxP);
             FireShot(bestShotDir, power);
         }
 

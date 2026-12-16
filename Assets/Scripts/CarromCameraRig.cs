@@ -37,10 +37,19 @@ namespace Carrom
             }
         }
 
-        public void SetGameplayMode(bool playing)
+        public void SetGameplayMode(bool playing, bool isBlackClient = false)
         {
             _isPlaying = playing;
-            if (playCam != null) playCam.Priority = playing ? 20 : 5;
+            if (playCam != null)
+            {
+                if (playing)
+                {
+                    float zSign = isBlackClient ? 1f : -1f;
+                    playCam.transform.position = new Vector3(0f, 9.6f, 4.4f * zSign);
+                    playCam.transform.LookAt(new Vector3(0f, 0f, 0.15f * zSign));
+                }
+                playCam.Priority = playing ? 20 : 5;
+            }
             if (titleCam != null) titleCam.Priority = playing ? 5 : 20;
         }
 

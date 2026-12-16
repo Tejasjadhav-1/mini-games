@@ -1,4 +1,5 @@
 using System.Collections;
+using Unity.Netcode;
 using UnityEngine;
 
 namespace Carrom
@@ -37,7 +38,8 @@ namespace Carrom
             transform.rotation = Quaternion.identity;
             transform.localScale = _baseScale;
             if (_collider != null) _collider.enabled = true;
-            Rb.isKinematic = false;
+            bool isRemoteClient = NetworkManager.Singleton != null && NetworkManager.Singleton.IsClient && !NetworkManager.Singleton.IsServer;
+            Rb.isKinematic = isRemoteClient;
             Rb.linearVelocity = Vector3.zero;
             Rb.angularVelocity = Vector3.zero;
         }
@@ -61,6 +63,10 @@ namespace Carrom
 
             CarromVfx.Instance?.EmitPocketBurst(pocketCenter, fxColor);
             AudioSynth.Instance?.PlayPocketDrop();
+            if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.IsListening)
+            {
+                CarromNetworkGame.Instance?.NotifyPocketEffectsRpc(pocketCenter, (int)pieceType);
+            }
             StartCoroutine(SinkRoutine(pocketCenter));
         }
 
@@ -84,6 +90,10 @@ namespace Carrom
 
             float intensity = Mathf.Clamp01(speed / 14f);
             AudioSynth.Instance?.PlayWoodClack(intensity);
+            if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.IsListening)
+            {
+                CarromNetworkGame.Instance?.NotifyClackRpc(intensity);
+            }
 
             if (pieceType == PieceType.Striker && speed > 5.5f && collision.contactCount > 0)
             {

@@ -2,6 +2,9 @@ using System.Collections.Generic;
 using System.IO;
 using TMPro;
 using Unity.Cinemachine;
+using Unity.Netcode;
+using Unity.Netcode.Components;
+using Unity.Netcode.Transports.UTP;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -221,11 +224,20 @@ namespace Carrom.Editor
                 CreateDisc($"BaselineEndT_{x}", new Vector3(x, 0.004f, 2.05f), 0.22f, boardRoot.transform, matQueen);
             }
 
+            // NetworkManager (NGO + UnityTransport)
+            var netRoot = new GameObject("NetworkManager");
+            var netMgr = netRoot.AddComponent<NetworkManager>();
+            var transport = netRoot.AddComponent<UnityTransport>();
+            netMgr.NetworkConfig = new NetworkConfig { NetworkTransport = transport };
+
             // Managers
             var mgrGo = new GameObject("GameManagers");
+            mgrGo.AddComponent<NetworkObject>();
             mgrGo.AddComponent<AudioSynth>();
             mgrGo.AddComponent<CarromVfx>();
             mgrGo.AddComponent<CarromLiveBootstrap>();
+            mgrGo.AddComponent<CarromSessionController>();
+            mgrGo.AddComponent<CarromNetworkGame>();
             var loop = mgrGo.AddComponent<CarromGameLoop>();
 
             // Aim Line
@@ -386,6 +398,12 @@ namespace Carrom.Editor
 
             var piece = go.AddComponent<CarromPiece>();
             piece.pieceType = type;
+
+            go.AddComponent<NetworkObject>();
+            var nt = go.AddComponent<NetworkTransform>();
+            nt.SyncScaleX = false;
+            nt.SyncScaleY = false;
+            nt.SyncScaleZ = false;
             return piece;
         }
 
@@ -412,14 +430,24 @@ namespace Carrom.Editor
             // Title Panel
             var titlePanel = CreatePanel("TitlePanel", canvasGo.transform, new Color(0f, 0f, 0f, 0f));
             var titleTmp = CreateText("TitleText", titlePanel.transform, "CARROM", 110, Palette.UiAccent, FontStyles.Bold);
-            SetAnchors(titleTmp.rectTransform, new Vector2(0.5f, 0.62f), new Vector2(0.5f, 0.62f), new Vector2(700f, 140f));
+            SetAnchors(titleTmp.rectTransform, new Vector2(0.5f, 0.72f), new Vector2(0.5f, 0.72f), new Vector2(700f, 140f));
 
-            var promptTmp = CreateText("PromptText", titlePanel.transform, "PRESS ANY KEY TO PLAY", 28, Palette.UiTextLight, FontStyles.Normal);
-            SetAnchors(promptTmp.rectTransform, new Vector2(0.5f, 0.25f), new Vector2(0.5f, 0.25f), new Vector2(600f, 60f));
+            var playBtn = CreateButton("PlayButton", titlePanel.transform, "PLAY SOLO (VS AI)", new Vector2(0.5f, 0.52f), new Vector2(300f, 58f));
+            var hostBtn = CreateButton("HostOnlineButton", titlePanel.transform, "HOST ONLINE", new Vector2(0.5f, 0.42f), new Vector2(300f, 58f));
 
-            var playBtn = CreateButton("PlayButton", titlePanel.transform, "PLAY MATCH", new Vector2(0.5f, 0.36f), new Vector2(260f, 64f));
+            var codeInput = CreateInputField("JoinCodeInput", titlePanel.transform, "ENTER ROOM CODE", new Vector2(0.43f, 0.32f), new Vector2(210f, 52f));
+            var joinBtn = CreateButton("JoinOnlineButton", titlePanel.transform, "JOIN", new Vector2(0.58f, 0.32f), new Vector2(120f, 52f));
+
+            var sessionTxt = CreateText("SessionStatusText", titlePanel.transform, "", 22, Palette.UiTextLight, FontStyles.Normal);
+            SetAnchors(sessionTxt.rectTransform, new Vector2(0.5f, 0.22f), new Vector2(0.5f, 0.22f), new Vector2(680f, 44f));
+
+            var promptTmp = CreateText("PromptText", titlePanel.transform, "CHOOSE SOLO OR ONLINE MATCH", 24, Palette.UiTextMuted, FontStyles.Normal);
+            SetAnchors(promptTmp.rectTransform, new Vector2(0.5f, 0.14f), new Vector2(0.5f, 0.14f), new Vector2(600f, 44f));
+
             shell.titlePanel = titlePanel;
             shell.titlePromptText = promptTmp;
+            shell.joinCodeInput = codeInput;
+            shell.sessionStatusText = sessionTxt;
 
             // HUD Panel
             var hudPanel = CreatePanel("HudPanel", canvasGo.transform, new Color(0f, 0f, 0f, 0f));
@@ -439,10 +467,13 @@ namespace Carrom.Editor
             SetAnchors(bannerTxt.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(720f, 44f), new Vector2(0f, -118f));
 
             var pauseBtn = CreateButton("PauseButton", hudPanel.transform, "PAUSE", new Vector2(0.94f, 0.94f), new Vector2(130f, 48f));
+            var roomCodeHud = CreateText("RoomCodeHud", hudPanel.transform, "", 22, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(roomCodeHud.rectTransform, new Vector2(0.08f, 0.94f), new Vector2(0.08f, 0.94f), new Vector2(240f, 44f));
 
             var baseSlider = CreateSlider("BaselineSlider", hudPanel.transform, new Vector2(0.5f, 0.06f), new Vector2(520f, 36f));
 
             shell.hudPanel = hudPanel;
+            shell.roomCodeHudText = roomCodeHud;
             shell.whiteCountText = whiteTxt;
             shell.blackCountText = blackTxt;
             shell.queenStatusText = queenTxt;
@@ -497,6 +528,8 @@ namespace Carrom.Editor
 
             // Wire persistent button listeners
             UnityEditor.Events.UnityEventTools.AddPersistentListener(playBtn.onClick, shell.OnPlayPressed);
+            UnityEditor.Events.UnityEventTools.AddPersistentListener(hostBtn.onClick, shell.OnHostOnlinePressed);
+            UnityEditor.Events.UnityEventTools.AddPersistentListener(joinBtn.onClick, shell.OnJoinOnlinePressed);
             UnityEditor.Events.UnityEventTools.AddPersistentListener(pauseBtn.onClick, shell.OnPausePressed);
             UnityEditor.Events.UnityEventTools.AddPersistentListener(resumeBtn.onClick, shell.OnResumePressed);
             UnityEditor.Events.UnityEventTools.AddPersistentListener(settingsBtn.onClick, shell.OnOpenSettings);
@@ -611,6 +644,42 @@ namespace Carrom.Editor
             slider.maxValue = 1f;
             slider.value = 0.5f;
             return slider;
+        }
+
+        private static TMP_InputField CreateInputField(string name, Transform parent, string placeholderText, Vector2 anchor, Vector2 size)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            SetAnchors(rt, anchor, anchor, size);
+            go.AddComponent<Image>().color = Palette.UiPanelBg;
+
+            var textArea = new GameObject("Text Area");
+            textArea.transform.SetParent(go.transform, false);
+            var taRt = textArea.AddComponent<RectTransform>();
+            taRt.anchorMin = Vector2.zero;
+            taRt.anchorMax = Vector2.one;
+            taRt.offsetMin = new Vector2(12f, 4f);
+            taRt.offsetMax = new Vector2(-12f, -4f);
+
+            var ph = CreateText("Placeholder", textArea.transform, placeholderText, 20, Palette.UiTextMuted, FontStyles.Italic);
+            ph.rectTransform.anchorMin = Vector2.zero;
+            ph.rectTransform.anchorMax = Vector2.one;
+            ph.rectTransform.offsetMin = Vector2.zero;
+            ph.rectTransform.offsetMax = Vector2.zero;
+
+            var txt = CreateText("Text", textArea.transform, "", 22, Palette.UiTextLight, FontStyles.Bold);
+            txt.rectTransform.anchorMin = Vector2.zero;
+            txt.rectTransform.anchorMax = Vector2.one;
+            txt.rectTransform.offsetMin = Vector2.zero;
+            txt.rectTransform.offsetMax = Vector2.zero;
+
+            var input = go.AddComponent<TMP_InputField>();
+            input.textViewport = taRt;
+            input.textComponent = txt;
+            input.placeholder = ph;
+            input.characterLimit = 10;
+            return input;
         }
 
         private static void SetAnchors(RectTransform rt, Vector2 min, Vector2 max, Vector2 size, Vector2? offset = null)

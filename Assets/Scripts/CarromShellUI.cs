@@ -18,6 +18,9 @@ namespace Carrom
         public CanvasGroup fadeOverlay;
 
         public TextMeshProUGUI titlePromptText;
+        public TMP_InputField joinCodeInput;
+        public TextMeshProUGUI sessionStatusText;
+        public TextMeshProUGUI roomCodeHudText;
         public TextMeshProUGUI whiteCountText;
         public TextMeshProUGUI blackCountText;
         public TextMeshProUGUI queenStatusText;
@@ -58,8 +61,14 @@ namespace Carrom
                 sfxSlider.onValueChanged.AddListener(v => AudioSynth.Instance?.SetSfxVolume(v));
             }
 
+            if (CarromSessionController.Instance != null)
+            {
+                CarromSessionController.Instance.SessionUpdated += RefreshSessionStatus;
+            }
+
             ApplyStateImmediate(CarromGameLoop.Instance != null ? CarromGameLoop.Instance.State : GameState.Title);
             RefreshHud();
+            RefreshSessionStatus();
             StartCoroutine(PulseTitlePromptRoutine());
         }
 
@@ -70,9 +79,24 @@ namespace Carrom
                 CarromGameLoop.Instance.StateChanged -= OnStateChanged;
                 CarromGameLoop.Instance.HudDirty -= RefreshHud;
             }
+            if (CarromSessionController.Instance != null)
+            {
+                CarromSessionController.Instance.SessionUpdated -= RefreshSessionStatus;
+            }
         }
 
         public void OnPlayPressed() => CarromGameLoop.Instance?.StartRun();
+        public void OnHostOnlinePressed() => CarromSessionController.Instance?.HostOnlineMatch();
+        public void OnJoinOnlinePressed() => CarromSessionController.Instance?.JoinOnlineMatch(joinCodeInput != null ? joinCodeInput.text : string.Empty);
+
+        private void RefreshSessionStatus()
+        {
+            var sess = CarromSessionController.Instance;
+            if (sess == null) return;
+            if (sessionStatusText != null) sessionStatusText.text = sess.StatusMessage;
+            if (roomCodeHudText != null)
+                roomCodeHudText.text = string.IsNullOrEmpty(sess.JoinCode) ? string.Empty : $"CODE: {sess.JoinCode}";
+        }
         public void OnPausePressed() => CarromGameLoop.Instance?.Pause();
         public void OnResumePressed() => CarromGameLoop.Instance?.Resume();
         public void OnRestartPressed() => CarromGameLoop.Instance?.Restart();
@@ -156,10 +180,13 @@ namespace Carrom
 
             if (baselineSlider != null)
             {
-                baselineSlider.SetValueWithoutNotify(loop.GetBaselineNormalized());
+                float norm = loop.GetBaselineNormalized();
+                if (loop.IsOnlineMode && !loop.IsLocalPlayerHost) norm = 1f - norm;
+                baselineSlider.SetValueWithoutNotify(norm);
                 baselineSlider.interactable = loop.State == GameState.Playing && loop.Phase == TurnPhase.Positioning
-                    && (loop.IsPlayerTurn || !loop.VersusAi);
+                    && loop.CanLocalPlayerAct;
             }
+            RefreshSessionStatus();
         }
 
         private IEnumerator PulseTitlePromptRoutine()
