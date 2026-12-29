@@ -34,86 +34,79 @@ namespace Carrom
             Instance = this;
         }
 
-        private async Task EnsureSignedInAsync()
+        private GameHub.MultiplayerSessionService EnsureService()
         {
-            if (UnityServices.State != ServicesInitializationState.Initialized)
-            {
-                await UnityServices.InitializeAsync();
-            }
-            if (!AuthenticationService.Instance.IsSignedIn)
-            {
-                await AuthenticationService.Instance.SignInAnonymouslyAsync();
-            }
+            if (GameHub.MultiplayerSessionService.Instance != null) return GameHub.MultiplayerSessionService.Instance;
+            var svc = GetComponent<GameHub.MultiplayerSessionService>();
+            if (svc == null) svc = gameObject.AddComponent<GameHub.MultiplayerSessionService>();
+            return svc;
         }
 
         public async void HostOnlineMatch()
         {
-            try
-            {
-                SetStatus("Creating online match...");
-                await EnsureSignedInAsync();
+            var svc = EnsureService();
+            svc.SessionUpdated -= HandleServiceUpdated;
+            svc.SessionUpdated += HandleServiceUpdated;
 
-                var options = new SessionOptions { MaxPlayers = 2 }.WithRelayNetwork();
-                var hostSession = await MultiplayerService.Instance.CreateSessionAsync(options);
-                CurrentSession = hostSession;
-                JoinCode = hostSession.Code;
-
-                SetStatus($"ROOM CODE: {JoinCode} — Waiting for opponent...");
-                CarromGameLoop.Instance?.StartOnlineAsHost(JoinCode);
-            }
-            catch (Exception ex)
-            {
-                SetStatus($"Host failed: {ex.Message}");
-                Debug.LogWarning($"[CarromSessionController] HostOnlineMatch failed: {ex}");
-            }
+            await svc.HostSessionAsync(
+                maxPlayers: 2,
+                onSuccess: code =>
+                {
+                    CurrentSession = svc.CurrentSession;
+                    JoinCode = code;
+                    SetStatus($"ROOM CODE: {JoinCode} — Waiting for opponent...");
+                    CarromGameLoop.Instance?.StartOnlineAsHost(JoinCode);
+                },
+                onFailure: msg =>
+                {
+                    SetStatus(msg);
+                    CarromGameLoop.Instance?.SetConnectionStatus(msg, failed: true);
+                });
         }
 
         public async void JoinOnlineMatch(string code)
         {
-            if (string.IsNullOrWhiteSpace(code))
-            {
-                SetStatus("Enter a valid room code.");
-                return;
-            }
+            var svc = EnsureService();
+            svc.SessionUpdated -= HandleServiceUpdated;
+            svc.SessionUpdated += HandleServiceUpdated;
 
-            try
-            {
-                string trimmed = code.Trim().ToUpperInvariant();
-                SetStatus($"Joining {trimmed}...");
-                await EnsureSignedInAsync();
-
-                CurrentSession = await MultiplayerService.Instance.JoinSessionByCodeAsync(trimmed);
-                JoinCode = trimmed;
-
-                SetStatus($"Connected to {JoinCode}");
-                CarromGameLoop.Instance?.StartOnlineAsClient();
-            }
-            catch (Exception ex)
-            {
-                SetStatus($"Join failed: {ex.Message}");
-                Debug.LogWarning($"[CarromSessionController] JoinOnlineMatch failed: {ex}");
-            }
+            await svc.JoinSessionAsync(
+                code,
+                onSuccess: () =>
+                {
+                    CurrentSession = svc.CurrentSession;
+                    JoinCode = svc.JoinCode;
+                    SetStatus($"Connected to {JoinCode}");
+                    CarromGameLoop.Instance?.StartOnlineAsClient();
+                },
+                onFailure: msg =>
+                {
+                    SetStatus(msg);
+                    CarromGameLoop.Instance?.SetConnectionStatus(msg, failed: true);
+                });
         }
 
         public async Task LeaveSessionAsync()
         {
-            try
+            if (GameHub.MultiplayerSessionService.Instance != null)
             {
-                if (CurrentSession != null)
-                {
-                    await CurrentSession.LeaveAsync();
-                    CurrentSession = null;
-                }
-                JoinCode = string.Empty;
-                if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
-                {
-                    NetworkManager.Singleton.Shutdown();
-                }
+                await GameHub.MultiplayerSessionService.Instance.LeaveSessionAsync();
             }
-            catch (Exception ex)
+            else if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
             {
-                Debug.LogWarning($"[CarromSessionController] LeaveSessionAsync: {ex.Message}");
+                NetworkManager.Singleton.Shutdown();
             }
+            CurrentSession = null;
+            JoinCode = string.Empty;
+        }
+
+        private void HandleServiceUpdated()
+        {
+            var svc = GameHub.MultiplayerSessionService.Instance;
+            if (svc == null) return;
+            JoinCode = svc.JoinCode;
+            StatusMessage = svc.StatusMessage;
+            SessionUpdated?.Invoke();
         }
 
         private void SetStatus(string msg)

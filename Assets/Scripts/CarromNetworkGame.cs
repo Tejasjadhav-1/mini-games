@@ -75,7 +75,9 @@ namespace Carrom
                 NetStatusBanner.Value.ToString());
         }
 
-        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+        private float _lastClackRpcTime;
+
+        [Rpc(SendTo.Server, Delivery = RpcDelivery.Unreliable, InvokePermission = RpcInvokePermission.Everyone)]
         public void SubmitBaselineRpc(float x)
         {
             if (!IsServer) return;
@@ -96,6 +98,18 @@ namespace Carrom
         }
 
         [Rpc(SendTo.NotServer)]
+        public void NotifyPiecePocketedRpc(int coinIndex, Vector3 pos)
+        {
+            CarromGameLoop.Instance?.ApplyNetworkPiecePocketed(coinIndex, pos);
+        }
+
+        [Rpc(SendTo.NotServer)]
+        public void NotifyPieceReturnedRpc(int coinIndex, Vector3 pos)
+        {
+            CarromGameLoop.Instance?.ApplyNetworkPieceReturned(coinIndex, pos);
+        }
+
+        [Rpc(SendTo.NotServer)]
         public void NotifyPocketEffectsRpc(Vector3 pos, int pieceTypeInt)
         {
             Color fxColor = (PieceType)pieceTypeInt switch
@@ -109,9 +123,11 @@ namespace Carrom
             AudioSynth.Instance?.PlayPocketDrop();
         }
 
-        [Rpc(SendTo.NotServer)]
+        [Rpc(SendTo.NotServer, Delivery = RpcDelivery.Unreliable)]
         public void NotifyClackRpc(float intensity)
         {
+            if (Time.unscaledTime - _lastClackRpcTime < 0.045f) return;
+            _lastClackRpcTime = Time.unscaledTime;
             AudioSynth.Instance?.PlayWoodClack(intensity);
         }
     }

@@ -14,15 +14,18 @@ namespace Carrom
 
         private AudioSource _sfxSource;
         private AudioSource _ambientSource;
+        private AudioSource _slideSource;
 
         private AudioClip _woodClackClip;
         private AudioClip _pocketDropClip;
         private AudioClip _milestoneClip;
         private AudioClip _uiClickClip;
         private AudioClip _ambientBedClip;
+        private AudioClip _powderSlideClip;
 
         private bool _isDucked;
         private float _lastClackTime;
+        private float _currentSlideIntensity;
 
         private void Awake()
         {
@@ -42,11 +45,20 @@ namespace Carrom
             _ambientSource.loop = true;
             _ambientSource.spatialBlend = 0f;
 
+            _slideSource = gameObject.AddComponent<AudioSource>();
+            _slideSource.playOnAwake = false;
+            _slideSource.loop = true;
+            _slideSource.spatialBlend = 0f;
+            _slideSource.volume = 0f;
+
             GenerateClips();
             ApplyVolumes();
 
             _ambientSource.clip = _ambientBedClip;
             _ambientSource.Play();
+
+            _slideSource.clip = _powderSlideClip;
+            _slideSource.Play();
         }
 
         public void SetMusicVolume(float value)
@@ -78,6 +90,28 @@ namespace Carrom
             {
                 _sfxSource.volume = sfxVolume;
             }
+            if (_slideSource != null && _isDucked)
+            {
+                _slideSource.volume = 0f;
+            }
+        }
+
+        public void SetSlideIntensity(float speed01)
+        {
+            if (_slideSource == null) return;
+            float target = (_isDucked || speed01 < 0.025f) ? 0f : Mathf.Clamp01(speed01);
+            float rate = target > _currentSlideIntensity ? 14f : 9f;
+            _currentSlideIntensity = Mathf.MoveTowards(_currentSlideIntensity, target, rate * Time.unscaledDeltaTime);
+
+            if (_isDucked || _currentSlideIntensity < 0.01f)
+            {
+                _slideSource.volume = 0f;
+            }
+            else
+            {
+                _slideSource.volume = Mathf.Lerp(0f, 0.16f, _currentSlideIntensity) * sfxVolume;
+                _slideSource.pitch = Mathf.Lerp(0.84f, 1.26f, _currentSlideIntensity);
+            }
         }
 
         public void PlayWoodClack(float intensity = 0.7f)
@@ -107,8 +141,9 @@ namespace Carrom
         }
 
         public float GetEffectiveAmbientVolume() => _ambientSource != null ? _ambientSource.volume : 0f;
+        public float GetSlideVolume() => _slideSource != null ? _slideSource.volume : 0f;
         public bool IsAmbientPlaying() => _ambientSource != null && _ambientSource.isPlaying;
-        public bool HasClips() => _woodClackClip != null && _pocketDropClip != null && _milestoneClip != null;
+        public bool HasClips() => _woodClackClip != null && _pocketDropClip != null && _milestoneClip != null && _powderSlideClip != null;
 
         private void GenerateClips()
         {
@@ -118,6 +153,7 @@ namespace Carrom
             _milestoneClip = CreateMilestoneSting(sr);
             _uiClickClip = CreateUiClick(sr);
             _ambientBedClip = CreateAmbientBed(sr);
+            _powderSlideClip = CreatePowderSlide(sr);
         }
 
         private static AudioClip CreateWoodClack(int sr)
@@ -217,6 +253,32 @@ namespace Carrom
                 data[i] = Mathf.Lerp(data[len - seam + i], data[i], alpha);
             }
             var clip = AudioClip.Create("AmbientBed", len, 1, sr, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        private static AudioClip CreatePowderSlide(int sr)
+        {
+            int len = 2 * sr;
+            var data = new float[len];
+            float lp1 = 0f;
+            float lp2 = 0f;
+            for (int i = 0; i < len; i++)
+            {
+                float white = Random.value * 2f - 1f;
+                // Soft band-pass feel (smooth wood-on-powder brush without harsh hiss)
+                lp1 = lp1 + 0.18f * (white - lp1);
+                lp2 = lp2 + 0.025f * (lp1 - lp2);
+                float band = (lp1 - lp2) * 1.9f;
+                data[i] = Mathf.Clamp(band, -1f, 1f);
+            }
+            int seam = 2200;
+            for (int i = 0; i < seam; i++)
+            {
+                float alpha = i / (float)seam;
+                data[i] = Mathf.Lerp(data[len - seam + i], data[i], alpha);
+            }
+            var clip = AudioClip.Create("PowderSlide", len, 1, sr, false);
             clip.SetData(data, 0);
             return clip;
         }

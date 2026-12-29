@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -54,6 +55,8 @@ namespace Carrom
         [Range(0.2f, 1f)] public float aiMaxPower = 0.9f;
 
         [Header("Board & Settle Tuning")]
+        [Tooltip("When enabled, randomly picks White or Black to take the opening shot.")]
+        public bool randomizeFirstTurn = true;
         public float settleSpeedThreshold = 0.06f;
         public float baselineLimitX = 2.05f;
         public float playerBaselineZ = -2.75f;
@@ -64,6 +67,8 @@ namespace Carrom
         public bool IsPlayerTurn { get; private set; } = true;
         public bool VersusAi { get; set; } = true;
         public bool IsOnlineMode { get; private set; }
+        public bool IsConnectingOnline { get; private set; }
+        public bool OnlineConnectFailed { get; private set; }
         public bool IsLocalPlayerHost => !IsOnlineMode || (Unity.Netcode.NetworkManager.Singleton != null && Unity.Netcode.NetworkManager.Singleton.IsServer);
         public bool CanLocalPlayerAct => !IsOnlineMode ? (IsPlayerTurn || !VersusAi) : (IsLocalPlayerHost ? IsPlayerTurn : !IsPlayerTurn);
 
@@ -72,24 +77,51 @@ namespace Carrom
         public int QueenOwner { get; private set; } // 0 = on board, 1 = player covered, 2 = AI covered, -1 = pending cover
         public string StatusBanner { get; private set; } = "YOUR TURN — SLIDE & FLICK";
         public bool PlayerWon { get; private set; }
+        public float CurrentAimPower01 { get; private set; }
 
         public event Action<GameState> StateChanged;
         public event Action HudDirty;
+
+        private enum DragMode
+        {
+            None,
+            PendingStriker,
+            SlideStriker,
+            AimShot
+        }
 
         private readonly List<CarromPiece> _pocketedThisTurn = new List<CarromPiece>();
         private bool _queenPendingThisTurn;
         private int _queenPendingOwner;
         private float _baselineX;
-        private bool _isDraggingAim;
+        private DragMode _dragMode;
+        private Vector3 _dragStartWorld;
         private Vector3 _dragCurrentWorld;
         private Material _strikerRingMat;
+        private float _lastBaselineRpcTime;
+        private LineRenderer _ghostRingLine;
+        private LineRenderer _targetLine;
+        private LineRenderer _deflectLine;
+        private LineRenderer _pullLine;
+        private LineRenderer _pullTailRing;
+        private Material _aimSolidMat;
+        private Material _aimDashedMat;
+        private Coroutine _slideInRoutine;
+        private bool _hitstopActive;
+        private float _lastHitstopTime = -10f;
+        private RectTransform _calloutLayer;
+        private TMP_FontAsset _calloutFont;
+        private int _calloutSlotCounter;
+        private int _lastNetQueenOwner;
+        private string _lastNetBanner = string.Empty;
+        private const float BoardInnerHalf = 4.0f;
 
         private static readonly Vector3[] PocketPositions =
         {
-            new Vector3(-3.55f, 0.06f, -3.55f),
-            new Vector3( 3.55f, 0.06f, -3.55f),
-            new Vector3(-3.55f, 0.06f,  3.55f),
-            new Vector3( 3.55f, 0.06f,  3.55f)
+            new Vector3(-3.70f, 0.05f, -3.70f),
+            new Vector3( 3.70f, 0.05f, -3.70f),
+            new Vector3(-3.70f, 0.05f,  3.70f),
+            new Vector3( 3.70f, 0.05f,  3.70f)
         };
 
         private void Awake()
@@ -108,19 +140,76 @@ namespace Carrom
             }
         }
 
+        private void OnDestroy()
+        {
+            if (GameHub.MultiplayerSessionService.Instance != null)
+            {
+                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
+            }
+        }
+
+        private void HandleOpponentDisconnected(string message)
+        {
+            if (!IsOnlineMode || State == GameState.Ended) return;
+            StopAllCoroutines();
+            CancelActiveDrag();
+            IsConnectingOnline = true;
+            OnlineConnectFailed = true;
+            StatusBanner = message;
+            Phase = TurnPhase.Simulating;
+            HudDirty?.Invoke();
+        }
+
         private void Start()
         {
+            if (GameHub.MultiplayerSessionService.Instance != null)
+            {
+                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
+                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent += HandleOpponentDisconnected;
+            }
             CarromCameraRig.Instance?.SetGameplayMode(false);
             if (aimLine != null) aimLine.enabled = false;
-            PositionStrikerForTurn(true);
+            PositionStrikerForTurn(true, animate: false);
             RecountPieces();
             HudDirty?.Invoke();
+
+            var launchMode = GameLaunchConfig.Consume(out string pendingCode);
+            switch (launchMode)
+            {
+                case LaunchMode.SoloAi:
+                    StartRun();
+                    break;
+                case LaunchMode.Local2P:
+                    StartLocalTwoPlayer();
+                    break;
+                case LaunchMode.OnlineHost:
+                    BeginConnectingOnline(true);
+                    CarromSessionController.Instance?.HostOnlineMatch();
+                    break;
+                case LaunchMode.OnlineJoin:
+                    BeginConnectingOnline(false);
+                    CarromSessionController.Instance?.JoinOnlineMatch(pendingCode);
+                    break;
+                case LaunchMode.None:
+                    StartRun();
+                    break;
+            }
+        }
+
+        public void StartLocalTwoPlayer()
+        {
+            BeginMatch(
+                onlineMode: false,
+                versusAi: false,
+                whiteBanner: "WHITE'S TURN — SLIDE OR SHOOT",
+                blackBanner: "BLACK'S TURN — SLIDE OR SHOOT");
         }
 
         private void Update()
         {
             if (State == GameState.Title)
             {
+                AudioSynth.Instance?.SetSlideIntensity(0f);
                 return;
             }
 
@@ -133,6 +222,35 @@ namespace Carrom
                     return;
                 }
 
+                // Drive continuous powder-slide audio proportional to fastest moving piece
+                if (!IsConnectingOnline && Phase == TurnPhase.Simulating)
+                {
+                    AudioSynth.Instance?.SetSlideIntensity(GetMaxPieceSpeedNormalized());
+                }
+                else
+                {
+                    AudioSynth.Instance?.SetSlideIntensity(0f);
+                }
+
+                // Subtle ready pulse on striker when waiting for local player to grab it
+                if (striker != null && !striker.IsPocketed)
+                {
+                    bool showReadyPulse = !IsConnectingOnline
+                        && Phase == TurnPhase.Positioning
+                        && CanLocalPlayerAct
+                        && _dragMode == DragMode.None
+                        && _slideInRoutine == null;
+                    if (showReadyPulse)
+                    {
+                        float pulse = 1f + 0.036f * Mathf.Sin(Time.time * 4.6f);
+                        striker.transform.localScale = striker.BaseScale * pulse;
+                    }
+                    else
+                    {
+                        striker.RestoreScale();
+                    }
+                }
+
                 if (CanLocalPlayerAct && (Phase == TurnPhase.Positioning || Phase == TurnPhase.Aiming))
                 {
                     HandlePlayerInput();
@@ -140,52 +258,238 @@ namespace Carrom
             }
             else if (State == GameState.Paused)
             {
+                AudioSynth.Instance?.SetSlideIntensity(0f);
                 var kb = Keyboard.current;
                 if (kb != null && kb.escapeKey.wasPressedThisFrame)
                 {
                     Resume();
                 }
             }
+            else
+            {
+                AudioSynth.Instance?.SetSlideIntensity(0f);
+            }
+        }
+
+        private float GetMaxPieceSpeedNormalized()
+        {
+            float maxSq = 0f;
+            if (striker != null && !striker.IsPocketed && striker.Rb != null && !striker.Rb.isKinematic)
+            {
+                Vector3 v = striker.Rb.linearVelocity; v.y = 0f;
+                if (v.sqrMagnitude > maxSq) maxSq = v.sqrMagnitude;
+            }
+            foreach (var c in coins)
+            {
+                if (c == null || c.IsPocketed || c.Rb == null || c.Rb.isKinematic) continue;
+                Vector3 v = c.Rb.linearVelocity; v.y = 0f;
+                if (v.sqrMagnitude > maxSq) maxSq = v.sqrMagnitude;
+            }
+            return Mathf.Clamp01(Mathf.Sqrt(maxSq) / 10f);
+        }
+
+        public void TriggerHitstop(float duration = 0.032f)
+        {
+            if (State != GameState.Playing || IsOnlineMode || _hitstopActive) return;
+            if (Time.unscaledTime - _lastHitstopTime < 0.6f) return;
+            _lastHitstopTime = Time.unscaledTime;
+            StartCoroutine(HitstopRoutine(Mathf.Clamp(duration, 0.016f, 0.055f)));
+        }
+
+        private IEnumerator HitstopRoutine(float duration)
+        {
+            _hitstopActive = true;
+            Time.timeScale = 0.06f;
+            yield return new WaitForSecondsRealtime(duration);
+            if (State == GameState.Playing)
+            {
+                Time.timeScale = 1f;
+            }
+            _hitstopActive = false;
+        }
+
+        public void ShowCallout(string message, Color color)
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            EnsureCalloutLayer();
+            if (_calloutLayer == null) return;
+
+            var go = new GameObject($"Callout_{message}");
+            go.transform.SetParent(_calloutLayer, false);
+            var rt = go.AddComponent<RectTransform>();
+            int slot = (_calloutSlotCounter++) % 3;
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(560f, 84f);
+            rt.anchoredPosition = new Vector2(0f, 115f + slot * 42f);
+
+            var tmp = go.AddComponent<TextMeshProUGUI>();
+            if (_calloutFont != null) tmp.font = _calloutFont;
+            tmp.text = message;
+            tmp.fontSize = 48f;
+            tmp.fontStyle = FontStyles.Bold;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.color = color;
+            tmp.raycastTarget = false;
+            var shadow = go.AddComponent<UnityEngine.UI.Shadow>();
+            shadow.effectColor = new Color(0.10f, 0.05f, 0.02f, 0.90f);
+            shadow.effectDistance = new Vector2(3f, -3f);
+
+            StartCoroutine(AnimateCalloutRoutine(rt, tmp, shadow, color));
+        }
+
+        private void EnsureCalloutLayer()
+        {
+            if (_calloutLayer != null) return;
+            var shell = FindFirstObjectByType<CarromShellUI>();
+            Canvas canvas = null;
+            if (shell != null)
+            {
+                if (shell.hudPanel != null) canvas = shell.hudPanel.GetComponentInParent<Canvas>(true);
+                if (canvas == null) canvas = shell.GetComponentInParent<Canvas>(true);
+            }
+            if (canvas == null) canvas = FindFirstObjectByType<Canvas>();
+            if (canvas == null) return;
+
+            var existingTmp = canvas.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (existingTmp != null) _calloutFont = existingTmp.font;
+
+            var layerGo = new GameObject("CalloutLayer", typeof(RectTransform));
+            layerGo.transform.SetParent(canvas.transform, false);
+            _calloutLayer = layerGo.GetComponent<RectTransform>();
+            _calloutLayer.anchorMin = Vector2.zero;
+            _calloutLayer.anchorMax = Vector2.one;
+            _calloutLayer.offsetMin = Vector2.zero;
+            _calloutLayer.offsetMax = Vector2.zero;
+            _calloutLayer.SetAsLastSibling();
+        }
+
+        private IEnumerator AnimateCalloutRoutine(RectTransform rt, TextMeshProUGUI tmp, UnityEngine.UI.Shadow shadow, Color baseCol)
+        {
+            Vector2 startPos = rt.anchoredPosition;
+            const float totalDur = 0.95f;
+            for (float elapsed = 0f; elapsed < totalDur; elapsed += Time.unscaledDeltaTime)
+            {
+                if (rt == null || tmp == null) yield break;
+                float t = Mathf.Clamp01(elapsed / totalDur);
+                float popT = Mathf.Clamp01(elapsed / 0.18f);
+                float scale = elapsed < 0.18f ? Mathf.LerpUnclamped(0.35f, 1.0f, Ease.OutBack(popT)) : 1f + (t * 0.08f);
+                rt.localScale = Vector3.one * scale;
+                rt.anchoredPosition = startPos + Vector2.up * (92f * Ease.OutCubic(t));
+
+                float alpha = t < 0.58f ? 1f : 1f - ((t - 0.58f) / 0.42f);
+                tmp.color = new Color(baseCol.r, baseCol.g, baseCol.b, alpha);
+                if (shadow != null) shadow.effectColor = new Color(0.10f, 0.05f, 0.02f, 0.90f * alpha);
+                yield return null;
+            }
+            if (rt != null) Destroy(rt.gameObject);
         }
 
         public void StartRun()
         {
             if (State != GameState.Title) return;
-            IsOnlineMode = false;
-            VersusAi = true;
-            AudioSynth.Instance?.PlayUiClick();
+            BeginMatch(
+                onlineMode: false,
+                versusAi: true,
+                whiteBanner: "YOUR TURN — DRAG BACK TO SHOOT",
+                blackBanner: "AI STARTS FIRST — THINKING...");
+        }
+
+        public void BeginConnectingOnline(bool isHost)
+        {
+            if (GameHub.MultiplayerSessionService.Instance != null)
+            {
+                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
+                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent += HandleOpponentDisconnected;
+            }
+            IsOnlineMode = true;
+            IsConnectingOnline = true;
+            OnlineConnectFailed = false;
+            VersusAi = false;
+            Phase = TurnPhase.Simulating;
+            ApplyPiecesRemoteMode(!isHost);
             SetState(GameState.Playing);
-            CarromCameraRig.Instance?.SetGameplayMode(true, false);
-            IsPlayerTurn = true;
-            Phase = TurnPhase.Positioning;
-            PositionStrikerForTurn(true);
-            StatusBanner = "YOUR TURN — DRAG BACK TO SHOOT";
+            CarromCameraRig.Instance?.SetGameplayMode(true, !isHost);
+            StatusBanner = isHost ? "Creating online room..." : "Joining online room...";
             HudDirty?.Invoke();
+        }
+
+        public void SetConnectionStatus(string message, bool failed = false)
+        {
+            StatusBanner = message;
+            if (failed) OnlineConnectFailed = true;
+            HudDirty?.Invoke();
+        }
+
+        public void ReturnToMainMenu()
+        {
+            _hitstopActive = false;
+            Time.timeScale = 1f;
+            AudioSynth.Instance?.SetSlideIntensity(0f);
+            AudioSynth.Instance?.SetPausedDuck(false);
+            _ = CarromSessionController.Instance?.LeaveSessionAsync();
+            SceneManager.LoadScene("MainMenu");
         }
 
         public void StartOnlineAsHost(string joinCode)
         {
-            IsOnlineMode = true;
-            VersusAi = false;
+            BeginMatch(
+                onlineMode: true,
+                versusAi: false,
+                whiteBanner: $"ROOM {joinCode} — WHITE STARTS FIRST (HOST)",
+                blackBanner: $"ROOM {joinCode} — BLACK STARTS FIRST");
+        }
+
+        private void BeginMatch(bool onlineMode, bool versusAi, string whiteBanner, string blackBanner)
+        {
+            StopAllCoroutines();
+            IsOnlineMode = onlineMode;
+            IsConnectingOnline = false;
+            OnlineConnectFailed = false;
+            VersusAi = versusAi;
             AudioSynth.Instance?.PlayUiClick();
             SetState(GameState.Playing);
-            CarromCameraRig.Instance?.SetGameplayMode(true, false);
-            IsPlayerTurn = true;
-            Phase = TurnPhase.Positioning;
-            PositionStrikerForTurn(true);
-            StatusBanner = $"ROOM {joinCode} — WHITE TURN (HOST)";
-            PublishNetState();
-            HudDirty?.Invoke();
+            CarromCameraRig.Instance?.SetGameplayMode(true, false, topDown: !versusAi && !onlineMode);
+
+            bool whiteStarts = !randomizeFirstTurn || UnityEngine.Random.value < 0.5f;
+            PositionStrikerForTurn(whiteStarts);
+            StatusBanner = whiteStarts ? whiteBanner : blackBanner;
+
+            if (!whiteStarts && versusAi && !onlineMode)
+            {
+                Phase = TurnPhase.AiThinking;
+                PublishNetState();
+                HudDirty?.Invoke();
+                StartCoroutine(AiTurnRoutine());
+            }
+            else
+            {
+                Phase = TurnPhase.Positioning;
+                PublishNetState();
+                HudDirty?.Invoke();
+            }
         }
 
         public void StartOnlineAsClient()
         {
             IsOnlineMode = true;
+            IsConnectingOnline = false;
+            OnlineConnectFailed = false;
             VersusAi = false;
+            ApplyPiecesRemoteMode(true);
             AudioSynth.Instance?.PlayUiClick();
             SetState(GameState.Playing);
             CarromCameraRig.Instance?.SetGameplayMode(true, true);
             HudDirty?.Invoke();
+        }
+
+        private void ApplyPiecesRemoteMode(bool isRemote)
+        {
+            if (striker != null) striker.SetRemoteVisualMode(isRemote);
+            foreach (var c in coins)
+            {
+                if (c != null) c.SetRemoteVisualMode(isRemote);
+            }
         }
 
         public void ApplyNetworkState(
@@ -194,6 +498,7 @@ namespace Carrom
         {
             if (IsLocalPlayerHost) return;
             bool stateChanged = State != netState;
+            int prevQueen = QueenOwner;
             State = netState;
             Phase = netPhase;
             IsPlayerTurn = isHostTurn;
@@ -202,6 +507,14 @@ namespace Carrom
             QueenOwner = queenOwner;
             PlayerWon = !hostWon; // Client is Black
             StatusBanner = banner;
+            if (!string.IsNullOrEmpty(banner) && banner != _lastNetBanner)
+            {
+                if (banner.Contains("FOUL")) ShowCallout("FOUL!", new Color(1.0f, 0.36f, 0.28f));
+                else if (queenOwner == -1 && prevQueen != -1) ShowCallout("COVER QUEEN!", new Color(1.0f, 0.56f, 0.32f));
+                else if (queenOwner > 0 && prevQueen != queenOwner) ShowCallout("QUEEN COVERED!", new Color(1.0f, 0.85f, 0.28f));
+                _lastNetBanner = banner;
+            }
+            _lastNetQueenOwner = queenOwner;
             if (stateChanged) StateChanged?.Invoke(State);
             HudDirty?.Invoke();
         }
@@ -217,7 +530,10 @@ namespace Carrom
         public void Pause()
         {
             if (State != GameState.Playing) return;
+            CancelActiveDrag();
+            _hitstopActive = false;
             Time.timeScale = 0f;
+            AudioSynth.Instance?.SetSlideIntensity(0f);
             AudioSynth.Instance?.SetPausedDuck(true);
             AudioSynth.Instance?.PlayUiClick();
             SetState(GameState.Paused);
@@ -234,7 +550,9 @@ namespace Carrom
 
         public void Restart()
         {
+            _hitstopActive = false;
             Time.timeScale = 1f;
+            AudioSynth.Instance?.SetSlideIntensity(0f);
             AudioSynth.Instance?.SetPausedDuck(false);
             AudioSynth.Instance?.PlayUiClick();
             _ = CarromSessionController.Instance?.LeaveSessionAsync();
@@ -270,17 +588,42 @@ namespace Carrom
             float targetX = Mathf.Lerp(-baselineLimitX, baselineLimitX, n);
             if (IsOnlineMode && !IsLocalPlayerHost)
             {
-                CarromNetworkGame.Instance?.SubmitBaselineRpc(targetX);
+                if (Time.unscaledTime - _lastBaselineRpcTime >= 0.025f)
+                {
+                    _lastBaselineRpcTime = Time.unscaledTime;
+                    CarromNetworkGame.Instance?.SubmitBaselineRpc(targetX);
+                }
                 return;
             }
-            _baselineX = targetX;
+            _baselineX = ResolveValidBaselineX(targetX);
             UpdateStrikerPlacement();
+            HudDirty?.Invoke();
         }
 
         public void SetBaselineX(float x)
         {
-            _baselineX = Mathf.Clamp(x, -baselineLimitX, baselineLimitX);
+            _baselineX = ResolveValidBaselineX(Mathf.Clamp(x, -baselineLimitX, baselineLimitX));
             UpdateStrikerPlacement();
+            HudDirty?.Invoke();
+        }
+
+        public void SetBaselineWorldX(float worldX, bool forceNetworkSync = false)
+        {
+            if (State != GameState.Playing || Phase != TurnPhase.Positioning) return;
+            if (!CanLocalPlayerAct) return;
+            float clampedX = Mathf.Clamp(worldX, -baselineLimitX, baselineLimitX);
+            if (IsOnlineMode && !IsLocalPlayerHost)
+            {
+                if (forceNetworkSync || Time.unscaledTime - _lastBaselineRpcTime >= 0.025f)
+                {
+                    _lastBaselineRpcTime = Time.unscaledTime;
+                    CarromNetworkGame.Instance?.SubmitBaselineRpc(clampedX);
+                }
+                return;
+            }
+            _baselineX = ResolveValidBaselineX(clampedX);
+            UpdateStrikerPlacement();
+            HudDirty?.Invoke();
         }
 
         public float GetBaselineNormalized()
@@ -299,15 +642,22 @@ namespace Carrom
             if (power01 < 0.05f) return;
 
             if (aimLine != null) aimLine.enabled = false;
+            HideAimVisuals();
+            CancelSlideIn(snapToTarget: true);
+            striker.RestoreScale();
             if (strikerRing != null) strikerRing.gameObject.SetActive(false);
 
             float impulse = Mathf.Lerp(minShotImpulse, maxShotImpulse, power01) * shotForceMultiplier;
+            striker.SetPlacementGhostMode(false);
             striker.Rb.isKinematic = false;
             striker.Rb.AddForce(direction * impulse, ForceMode.Impulse);
             AudioSynth.Instance?.PlayWoodClack(0.45f + power01 * 0.4f);
 
+            _dragMode = DragMode.None;
+            CurrentAimPower01 = 0f;
             Phase = TurnPhase.Simulating;
             PublishNetState();
+            HudDirty?.Invoke();
             _pocketedThisTurn.Clear();
             StartCoroutine(WaitForSettleRoutine());
         }
@@ -333,11 +683,15 @@ namespace Carrom
                     float nextX = Mathf.Clamp(_baselineX + move * dirSign * 3.2f * Time.deltaTime, -baselineLimitX, baselineLimitX);
                     if (IsOnlineMode && !IsLocalPlayerHost)
                     {
-                        CarromNetworkGame.Instance?.SubmitBaselineRpc(nextX);
+                        if (Time.unscaledTime - _lastBaselineRpcTime >= 0.025f)
+                        {
+                            _lastBaselineRpcTime = Time.unscaledTime;
+                            CarromNetworkGame.Instance?.SubmitBaselineRpc(nextX);
+                        }
                     }
                     else
                     {
-                        _baselineX = nextX;
+                        _baselineX = ResolveValidBaselineX(nextX);
                         UpdateStrikerPlacement();
                     }
                     HudDirty?.Invoke();
@@ -345,61 +699,199 @@ namespace Carrom
             }
 
             var mouse = Mouse.current;
-            if (mouse == null || Camera.main == null) return;
+            if (mouse == null || Camera.main == null || striker == null) return;
 
             bool pointerOverUi = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
+            float baselineZ = IsPlayerTurn ? playerBaselineZ : aiBaselineZ;
+
+            if (mouse.rightButton.wasPressedThisFrame && _dragMode != DragMode.None)
+            {
+                CancelActiveDrag();
+                return;
+            }
 
             if (!pointerOverUi && mouse.leftButton.wasPressedThisFrame && Phase == TurnPhase.Positioning)
             {
                 if (TryGetBoardPoint(mouse.position.ReadValue(), out Vector3 hitPt))
                 {
-                    float dist = Vector2.Distance(new Vector2(hitPt.x, hitPt.z),
+                    float distToStriker = Vector2.Distance(
+                        new Vector2(hitPt.x, hitPt.z),
                         new Vector2(striker.transform.position.x, striker.transform.position.z));
-                    if (dist <= 0.75f && IsStrikerPlacementValid())
+                    bool onBaselineStrip = Mathf.Abs(hitPt.z - baselineZ) <= 0.55f
+                        && Mathf.Abs(hitPt.x) <= baselineLimitX + 0.45f;
+
+                    if (distToStriker <= 0.45f)
                     {
-                        _isDraggingAim = true;
-                        Phase = TurnPhase.Aiming;
+                        CancelSlideIn(snapToTarget: true);
+                        _dragMode = DragMode.PendingStriker;
+                        _dragStartWorld = hitPt;
                         _dragCurrentWorld = hitPt;
+                    }
+                    else if (onBaselineStrip)
+                    {
+                        CancelSlideIn(snapToTarget: true);
+                        _dragMode = DragMode.SlideStriker;
+                        SetBaselineWorldX(hitPt.x);
                     }
                 }
             }
 
-            if (_isDraggingAim && mouse.leftButton.isPressed)
+            if (_dragMode != DragMode.None && mouse.leftButton.isPressed)
             {
                 if (TryGetBoardPoint(mouse.position.ReadValue(), out Vector3 hitPt))
                 {
                     _dragCurrentWorld = hitPt;
-                    UpdateAimVisual();
+
+                    if (_dragMode == DragMode.PendingStriker)
+                    {
+                        Vector3 delta = hitPt - _dragStartWorld;
+                        delta.y = 0f;
+                        if (delta.magnitude >= 0.08f)
+                        {
+                            bool nearBaseline = Mathf.Abs(hitPt.z - baselineZ) <= 0.34f;
+                            bool mostlyHorizontal = Mathf.Abs(delta.x) > Mathf.Abs(delta.z) * 1.35f;
+                            if (nearBaseline && mostlyHorizontal)
+                            {
+                                _dragMode = DragMode.SlideStriker;
+                                SetBaselineWorldX(hitPt.x);
+                            }
+                            else if (IsStrikerPlacementValid())
+                            {
+                                _dragMode = DragMode.AimShot;
+                                Phase = TurnPhase.Aiming;
+                                UpdateAimVisual();
+                            }
+                        }
+                    }
+                    else if (_dragMode == DragMode.SlideStriker)
+                    {
+                        SetBaselineWorldX(hitPt.x);
+                    }
+                    else if (_dragMode == DragMode.AimShot)
+                    {
+                        UpdateAimVisual();
+                    }
                 }
             }
 
-            if (_isDraggingAim && mouse.leftButton.wasReleasedThisFrame)
+            if (_dragMode != DragMode.None && mouse.leftButton.wasReleasedThisFrame)
             {
-                _isDraggingAim = false;
-                if (aimLine != null) aimLine.enabled = false;
+                var finishedMode = _dragMode;
+                _dragMode = DragMode.None;
+                CurrentAimPower01 = 0f;
+                HideAimVisuals();
 
-                Vector3 pull = striker.transform.position - _dragCurrentWorld;
-                pull.y = 0f;
-                float dist = pull.magnitude;
-                if (dist >= minDragDistance)
+                if (finishedMode == DragMode.SlideStriker)
                 {
-                    float power = Mathf.Clamp01((dist - minDragDistance) / (maxDragDistance - minDragDistance));
-                    float clampedPower = Mathf.Max(0.18f, power);
-                    if (IsOnlineMode && !IsLocalPlayerHost)
+                    if (TryGetBoardPoint(mouse.position.ReadValue(), out Vector3 relPt))
                     {
-                        Phase = TurnPhase.Simulating;
-                        CarromNetworkGame.Instance?.SubmitShotRpc(pull.normalized, clampedPower);
+                        SetBaselineWorldX(relPt.x, forceNetworkSync: true);
                     }
-                    else
-                    {
-                        FireShot(pull.normalized, clampedPower);
-                    }
+                    Phase = TurnPhase.Positioning;
                 }
-                else
+                else if (finishedMode == DragMode.PendingStriker)
                 {
                     Phase = TurnPhase.Positioning;
                 }
+                else if (finishedMode == DragMode.AimShot)
+                {
+                    Vector3 pull = striker.transform.position - _dragCurrentWorld;
+                    pull.y = 0f;
+                    float dist = pull.magnitude;
+                    if (dist >= minDragDistance)
+                    {
+                        float power = Mathf.Clamp01((dist - minDragDistance) / (maxDragDistance - minDragDistance));
+                        float clampedPower = Mathf.Max(0.18f, power);
+                        if (IsOnlineMode && !IsLocalPlayerHost)
+                        {
+                            Phase = TurnPhase.Simulating;
+                            HudDirty?.Invoke();
+                            CarromNetworkGame.Instance?.SubmitShotRpc(pull.normalized, clampedPower);
+                        }
+                        else
+                        {
+                            FireShot(pull.normalized, clampedPower);
+                        }
+                    }
+                    else
+                    {
+                        Phase = TurnPhase.Positioning;
+                    }
+                }
             }
+        }
+
+        private void CancelActiveDrag()
+        {
+            _dragMode = DragMode.None;
+            CurrentAimPower01 = 0f;
+            HideAimVisuals();
+            if (Phase == TurnPhase.Aiming) Phase = TurnPhase.Positioning;
+        }
+
+        private void EnsureAimHelpers()
+        {
+            if (_ghostRingLine != null && _targetLine != null && _deflectLine != null && _pullLine != null && _pullTailRing != null) return;
+
+            var shader = Shader.Find("Sprites/Default");
+            _aimSolidMat = new Material(shader);
+            if (aimLine != null)
+            {
+                aimLine.material = _aimSolidMat;
+                aimLine.startWidth = 0.055f;
+                aimLine.endWidth = 0.032f;
+            }
+
+            var dashTex = new Texture2D(32, 1, TextureFormat.RGBA32, false)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Point
+            };
+            for (int x = 0; x < 32; x++)
+            {
+                dashTex.SetPixel(x, 0, x < 18 ? Color.white : new Color(1f, 1f, 1f, 0f));
+            }
+            dashTex.Apply();
+            _aimDashedMat = new Material(shader) { mainTexture = dashTex };
+
+            _ghostRingLine = CreateHelperLine("AimGhostRing", _aimSolidMat, 0.032f, 0.032f, loop: true);
+            _ghostRingLine.positionCount = 32;
+
+            _targetLine = CreateHelperLine("AimTargetReboundLine", _aimDashedMat, 0.045f, 0.032f, loop: false);
+            _targetLine.textureMode = LineTextureMode.Tile;
+
+            _deflectLine = CreateHelperLine("AimDeflectLine", _aimDashedMat, 0.032f, 0.020f, loop: false);
+            _deflectLine.textureMode = LineTextureMode.Tile;
+
+            _pullLine = CreateHelperLine("AimPullTensionLine", _aimSolidMat, 0.072f, 0.036f, loop: false);
+            _pullTailRing = CreateHelperLine("AimPullTailRing", _aimSolidMat, 0.026f, 0.026f, loop: true);
+            _pullTailRing.positionCount = 24;
+        }
+
+        private LineRenderer CreateHelperLine(string name, Material mat, float startW, float endW, bool loop)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(transform, false);
+            var lr = go.AddComponent<LineRenderer>();
+            lr.useWorldSpace = true;
+            lr.loop = loop;
+            lr.startWidth = startW;
+            lr.endWidth = endW;
+            lr.material = mat;
+            lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            lr.receiveShadows = false;
+            lr.enabled = false;
+            return lr;
+        }
+
+        private void HideAimVisuals()
+        {
+            if (aimLine != null) aimLine.enabled = false;
+            if (_ghostRingLine != null) _ghostRingLine.enabled = false;
+            if (_targetLine != null) _targetLine.enabled = false;
+            if (_deflectLine != null) _deflectLine.enabled = false;
+            if (_pullLine != null) _pullLine.enabled = false;
+            if (_pullTailRing != null) _pullTailRing.enabled = false;
         }
 
         private void UpdateAimVisual()
@@ -410,16 +902,175 @@ namespace Carrom
             float dist = pull.magnitude;
             if (dist < minDragDistance)
             {
-                aimLine.enabled = false;
+                CurrentAimPower01 = 0f;
+                HideAimVisuals();
                 return;
             }
 
+            EnsureAimHelpers();
+
             float power = Mathf.Clamp01((dist - minDragDistance) / (maxDragDistance - minDragDistance));
+            CurrentAimPower01 = power;
             Vector3 dir = pull.normalized;
+            float y = 0.105f;
+
+            Vector3 start = new Vector3(striker.transform.position.x, y, striker.transform.position.z);
+            float strikerR = striker.BaseScale.x * 0.5f;
+
+            // Pull-back tension indicator behind striker (clamped visually so tail ring stays inside frame)
+            Color pullCol = Color.Lerp(new Color(1.0f, 0.90f, 0.45f, 0.90f), new Color(1.0f, 0.25f, 0.18f, 0.96f), power);
+            float visualPullLen = Mathf.Lerp(0.28f, 0.88f, power);
+            Vector3 pullTail = start - dir * visualPullLen;
+            _pullLine.enabled = true;
+            _pullLine.startColor = new Color(pullCol.r, pullCol.g, pullCol.b, 0.55f);
+            _pullLine.endColor = pullCol;
+            _pullLine.positionCount = 2;
+            _pullLine.SetPosition(0, start);
+            _pullLine.SetPosition(1, pullTail);
+            DrawRing(_pullTailRing, pullTail, Mathf.Lerp(0.085f, 0.135f, power), pullCol);
+
+            // 1. Check first coin collision (exact circle-circle sweep)
+            float bestCoinT = float.MaxValue;
+            CarromPiece hitCoin = null;
+            foreach (var c in coins)
+            {
+                if (c == null || c.IsPocketed || !c.gameObject.activeInHierarchy) continue;
+                float coinR = c.transform.localScale.x * 0.5f;
+                float combinedR = strikerR + coinR;
+                Vector3 toCoin = new Vector3(c.transform.position.x - start.x, 0f, c.transform.position.z - start.z);
+                float proj = Vector3.Dot(toCoin, dir);
+                if (proj <= 0f) continue;
+
+                float perpSq = toCoin.sqrMagnitude - proj * proj;
+                float rSq = combinedR * combinedR;
+                if (perpSq >= rSq) continue;
+
+                float t = proj - Mathf.Sqrt(rSq - perpSq);
+                if (t > 0.02f && t < bestCoinT)
+                {
+                    bestCoinT = t;
+                    hitCoin = c;
+                }
+            }
+
+            // 2. Check first inner rail collision
+            float railT = ComputeRailHitDistance(start, dir, BoardInnerHalf - strikerR, out Vector3 railNormal);
+
+            bool hitIsCoin = hitCoin != null && bestCoinT < railT;
+            float impactT = hitIsCoin ? bestCoinT : railT;
+            impactT = Mathf.Clamp(impactT, 0.05f, 12f);
+            Vector3 impactPt = start + dir * impactT;
+
+            Color mainCol = Color.Lerp(new Color(1.0f, 0.90f, 0.45f, 0.92f), new Color(1.0f, 0.34f, 0.22f, 0.95f), power);
             aimLine.enabled = true;
+            aimLine.startColor = mainCol;
+            aimLine.endColor = mainCol;
             aimLine.positionCount = 2;
-            aimLine.SetPosition(0, striker.transform.position + Vector3.up * 0.03f);
-            aimLine.SetPosition(1, striker.transform.position + dir * (0.6f + power * 2.4f) + Vector3.up * 0.03f);
+            aimLine.SetPosition(0, start);
+            aimLine.SetPosition(1, impactPt);
+
+            // Ghost striker ring at exact impact point
+            DrawRing(_ghostRingLine, impactPt, strikerR, mainCol);
+
+            if (hitIsCoin)
+            {
+                Vector3 coinCenter = new Vector3(hitCoin.transform.position.x, y, hitCoin.transform.position.z);
+                Vector3 pushDir = (coinCenter - impactPt);
+                pushDir.y = 0f;
+                if (pushDir.sqrMagnitude > 0.0001f)
+                {
+                    pushDir.Normalize();
+                    float align = Mathf.Clamp01(Vector3.Dot(dir, pushDir));
+                    float coinLen = Mathf.Clamp(1.0f + (1.4f + power * 1.4f) * align, 0.6f, ComputeRailHitDistance(coinCenter, pushDir, BoardInnerHalf - hitCoin.transform.localScale.x * 0.5f, out _));
+                    DrawDashedLine(_targetLine, coinCenter, coinCenter + pushDir * coinLen, new Color(0.98f, 0.95f, 0.85f, 0.95f));
+
+                    // Subtle striker deflection stub (helps avoid fouls/scratches!)
+                    Vector3 tangent = dir - pushDir * Vector3.Dot(dir, pushDir);
+                    if (tangent.sqrMagnitude > 0.02f)
+                    {
+                        tangent.Normalize();
+                        float deflLen = Mathf.Clamp(0.45f + (1f - align) * (0.6f + power * 0.7f), 0.35f, ComputeRailHitDistance(impactPt, tangent, BoardInnerHalf - strikerR, out _));
+                        DrawDashedLine(_deflectLine, impactPt, impactPt + tangent * deflLen, new Color(1.0f, 0.76f, 0.28f, 0.62f));
+                    }
+                    else
+                    {
+                        _deflectLine.enabled = false;
+                    }
+                }
+                else
+                {
+                    _targetLine.enabled = false;
+                    _deflectLine.enabled = false;
+                }
+            }
+            else
+            {
+                // Rail bank-shot rebound preview!
+                Vector3 reflectDir = Vector3.Reflect(dir, railNormal);
+                reflectDir.y = 0f;
+                reflectDir.Normalize();
+                float maxRebound = ComputeRailHitDistance(impactPt, reflectDir, BoardInnerHalf - strikerR, out _);
+                float reboundLen = Mathf.Clamp(1.2f + power * 2.4f, 0.8f, maxRebound);
+                DrawDashedLine(_targetLine, impactPt, impactPt + reflectDir * reboundLen, new Color(0.55f, 0.88f, 1.0f, 0.92f));
+                _deflectLine.enabled = false;
+            }
+        }
+
+        private static float ComputeRailHitDistance(Vector3 origin, Vector3 dir, float limit, out Vector3 normal)
+        {
+            float bestT = 12f;
+            normal = Vector3.back;
+
+            if (dir.x > 0.0001f)
+            {
+                float t = (limit - origin.x) / dir.x;
+                if (t > 0.001f && t < bestT) { bestT = t; normal = Vector3.left; }
+            }
+            else if (dir.x < -0.0001f)
+            {
+                float t = (-limit - origin.x) / dir.x;
+                if (t > 0.001f && t < bestT) { bestT = t; normal = Vector3.right; }
+            }
+
+            if (dir.z > 0.0001f)
+            {
+                float t = (limit - origin.z) / dir.z;
+                if (t > 0.001f && t < bestT) { bestT = t; normal = Vector3.back; }
+            }
+            else if (dir.z < -0.0001f)
+            {
+                float t = (-limit - origin.z) / dir.z;
+                if (t > 0.001f && t < bestT) { bestT = t; normal = Vector3.forward; }
+            }
+
+            return bestT;
+        }
+
+        private static void DrawRing(LineRenderer lr, Vector3 center, float radius, Color color)
+        {
+            if (lr == null) return;
+            lr.enabled = true;
+            lr.startColor = color;
+            lr.endColor = color;
+            int count = lr.positionCount;
+            for (int i = 0; i < count; i++)
+            {
+                float a = (i * 2f * Mathf.PI) / count;
+                lr.SetPosition(i, new Vector3(center.x + Mathf.Cos(a) * radius, center.y, center.z + Mathf.Sin(a) * radius));
+            }
+        }
+
+        private static void DrawDashedLine(LineRenderer lr, Vector3 a, Vector3 b, Color color)
+        {
+            if (lr == null) return;
+            lr.enabled = true;
+            lr.startColor = color;
+            lr.endColor = color;
+            lr.positionCount = 2;
+            lr.SetPosition(0, a);
+            lr.SetPosition(1, b);
+            float dist = Vector3.Distance(a, b);
+            lr.material.mainTextureScale = new Vector2(Mathf.Max(1f, dist * 3.8f), 1f);
         }
 
         private bool TryGetBoardPoint(Vector2 screenPos, out Vector3 worldPt)
@@ -435,42 +1086,108 @@ namespace Carrom
             return false;
         }
 
-        private bool IsStrikerPlacementValid()
+        private const float StrikerCoinMinClearance = 0.40f; // striker(0.217) + coin(0.165) + small gap
+
+        private bool IsBaselineXValid(float candidateX, float baselineZ)
         {
-            if (striker == null) return false;
-            Vector3 pos = striker.transform.position;
             foreach (var c in coins)
             {
                 if (c == null || c.IsPocketed || !c.gameObject.activeInHierarchy) continue;
-                float d = Vector2.Distance(new Vector2(pos.x, pos.z),
-                    new Vector2(c.transform.position.x, c.transform.position.z));
-                if (d < 0.46f) return false;
+                float dx = candidateX - c.transform.position.x;
+                float dz = baselineZ - c.transform.position.z;
+                if (dx * dx + dz * dz < StrikerCoinMinClearance * StrikerCoinMinClearance) return false;
             }
             return true;
+        }
+
+        private float ResolveValidBaselineX(float desiredX)
+        {
+            desiredX = Mathf.Clamp(desiredX, -baselineLimitX, baselineLimitX);
+            float baselineZ = IsPlayerTurn ? playerBaselineZ : aiBaselineZ;
+            if (IsBaselineXValid(desiredX, baselineZ)) return desiredX;
+
+            // Collect blocked edge candidates just outside every coin overlapping the baseline
+            float moveDir = desiredX - _baselineX;
+            float bestCandidate = _baselineX;
+            float bestScore = float.MaxValue;
+            bool found = false;
+
+            foreach (var c in coins)
+            {
+                if (c == null || c.IsPocketed || !c.gameObject.activeInHierarchy) continue;
+                float dz = baselineZ - c.transform.position.z;
+                float sq = StrikerCoinMinClearance * StrikerCoinMinClearance - dz * dz;
+                if (sq <= 0f) continue;
+
+                float halfBlock = Mathf.Sqrt(sq) + 0.005f;
+                float leftEdge = Mathf.Clamp(c.transform.position.x - halfBlock, -baselineLimitX, baselineLimitX);
+                float rightEdge = Mathf.Clamp(c.transform.position.x + halfBlock, -baselineLimitX, baselineLimitX);
+
+                foreach (float edge in new[] { leftEdge, rightEdge })
+                {
+                    if (!IsBaselineXValid(edge, baselineZ)) continue;
+
+                    // When moving past a coin with keyboard/drag, slightly prefer hopping forward in move direction
+                    float dist = Mathf.Abs(edge - desiredX);
+                    bool inMoveDir = (moveDir > 0.001f && edge > _baselineX + 0.01f) || (moveDir < -0.001f && edge < _baselineX - 0.01f);
+                    float score = inMoveDir && Mathf.Abs(moveDir) < 0.2f ? dist * 0.25f : dist;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestCandidate = edge;
+                        found = true;
+                    }
+                }
+            }
+
+            if (found) return bestCandidate;
+            return IsBaselineXValid(_baselineX, baselineZ) ? _baselineX : desiredX;
+        }
+
+        private bool IsStrikerPlacementValid()
+        {
+            if (striker == null) return false;
+            return IsBaselineXValid(striker.transform.position.x, striker.transform.position.z);
         }
 
         private void UpdateStrikerPlacement()
         {
             if (striker == null) return;
+            CancelSlideIn(snapToTarget: false);
             float z = IsPlayerTurn ? playerBaselineZ : aiBaselineZ;
-            Vector3 pos = new Vector3(_baselineX, 0.07f, z);
+            Vector3 pos = new Vector3(_baselineX, 0.035f, z);
             striker.ResetPiece(pos);
-            striker.Rb.isKinematic = true;
+            striker.SetPlacementGhostMode(true);
 
             if (strikerRing != null)
             {
-                strikerRing.gameObject.SetActive(true);
-                strikerRing.position = new Vector3(pos.x, 0.015f, pos.z);
-                if (_strikerRingMat != null)
+                strikerRing.gameObject.SetActive(false);
+            }
+        }
+
+        private void CancelSlideIn(bool snapToTarget)
+        {
+            if (_slideInRoutine != null)
+            {
+                StopCoroutine(_slideInRoutine);
+                _slideInRoutine = null;
+                if (snapToTarget && striker != null)
                 {
-                    _strikerRingMat.color = IsStrikerPlacementValid() ? Palette.StrikerGold : Palette.FoulRed;
+                    float z = IsPlayerTurn ? playerBaselineZ : aiBaselineZ;
+                    striker.ResetPiece(new Vector3(_baselineX, 0.035f, z));
+                    striker.SetPlacementGhostMode(true);
                 }
             }
         }
 
-        private void PositionStrikerForTurn(bool playerTurn)
+        private void PositionStrikerForTurn(bool playerTurn, bool animate = true)
         {
+            _dragMode = DragMode.None;
+            CurrentAimPower01 = 0f;
+            HideAimVisuals();
+            CancelSlideIn(snapToTarget: false);
             IsPlayerTurn = playerTurn;
+            float z = playerTurn ? playerBaselineZ : aiBaselineZ;
             _baselineX = 0f;
             // Find nearest clear spot on baseline if center is occupied
             for (int step = 0; step <= 16; step++)
@@ -478,9 +1195,41 @@ namespace Carrom
                 float offset = (step == 0) ? 0f : ((step % 2 == 1 ? 1 : -1) * ((step + 1) / 2) * 0.25f);
                 if (Mathf.Abs(offset) > baselineLimitX) continue;
                 _baselineX = offset;
-                UpdateStrikerPlacement();
-                if (IsStrikerPlacementValid()) break;
+                if (IsBaselineXValid(offset, z)) break;
             }
+
+            if (animate && State == GameState.Playing && !IsConnectingOnline && gameObject.activeInHierarchy && striker != null)
+            {
+                Vector3 targetPos = new Vector3(_baselineX, 0.035f, z);
+                Vector3 startPos = new Vector3(_baselineX, 0.035f, z + (playerTurn ? -0.45f : 0.45f));
+                striker.ResetPiece(startPos);
+                striker.SetPlacementGhostMode(true);
+                _slideInRoutine = StartCoroutine(SlideInStrikerRoutine(startPos, targetPos));
+            }
+            else
+            {
+                UpdateStrikerPlacement();
+            }
+        }
+
+        private IEnumerator SlideInStrikerRoutine(Vector3 startPos, Vector3 targetPos)
+        {
+            const float dur = 0.22f;
+            for (float elapsed = 0f; elapsed < dur; elapsed += Time.deltaTime)
+            {
+                if (striker == null) { _slideInRoutine = null; yield break; }
+                float t = Ease.OutCubic(Mathf.Clamp01(elapsed / dur));
+                Vector3 p = Vector3.Lerp(startPos, targetPos, t);
+                striker.transform.position = p;
+                if (striker.Rb != null) striker.Rb.position = p;
+                yield return null;
+            }
+            if (striker != null)
+            {
+                striker.ResetPiece(targetPos);
+                striker.SetPlacementGhostMode(true);
+            }
+            _slideInRoutine = null;
         }
 
         private IEnumerator WaitForSettleRoutine()
@@ -515,7 +1264,9 @@ namespace Carrom
         {
             bool strikerFoul = false;
             bool ownPocketed = false;
+            int ownPocketedCount = 0;
             bool queenPocketedNow = false;
+            bool queenCoveredNow = false;
 
             PieceType ownType = IsPlayerTurn ? PieceType.White : PieceType.Black;
             int actorId = IsPlayerTurn ? 1 : 2;
@@ -523,7 +1274,7 @@ namespace Carrom
             foreach (var p in _pocketedThisTurn)
             {
                 if (p.pieceType == PieceType.Striker) strikerFoul = true;
-                else if (p.pieceType == ownType) ownPocketed = true;
+                else if (p.pieceType == ownType) { ownPocketed = true; ownPocketedCount++; }
                 else if (p.pieceType == PieceType.Queen) queenPocketedNow = true;
             }
 
@@ -534,6 +1285,7 @@ namespace Carrom
                 {
                     QueenOwner = actorId;
                     _queenPendingThisTurn = false;
+                    queenCoveredNow = true;
                     AudioSynth.Instance?.PlayMilestone();
                 }
                 else if (!strikerFoul)
@@ -555,6 +1307,7 @@ namespace Carrom
                 {
                     QueenOwner = actorId;
                     _queenPendingThisTurn = false;
+                    queenCoveredNow = true;
                     AudioSynth.Instance?.PlayMilestone();
                 }
                 else if (_queenPendingOwner == actorId)
@@ -568,6 +1321,23 @@ namespace Carrom
             if (strikerFoul)
             {
                 ReturnPieceToCenter(ownType);
+                ShowCallout("FOUL!", new Color(1.0f, 0.36f, 0.28f));
+            }
+            else if (queenCoveredNow)
+            {
+                ShowCallout("QUEEN COVERED!", new Color(1.0f, 0.85f, 0.28f));
+            }
+            else if (QueenOwner == -1 && queenPocketedNow)
+            {
+                ShowCallout("COVER QUEEN!", new Color(1.0f, 0.56f, 0.32f));
+            }
+            else if (ownPocketedCount >= 2)
+            {
+                ShowCallout(ownPocketedCount == 2 ? "DOUBLE!" : $"{ownPocketedCount}x COMBO!", new Color(1.0f, 0.88f, 0.35f));
+            }
+            else if (ownPocketedCount == 1)
+            {
+                ShowCallout("NICE SHOT!", new Color(0.98f, 0.96f, 0.88f));
             }
 
             RecountPieces();
@@ -595,17 +1365,17 @@ namespace Carrom
 
             if (strikerFoul)
             {
-                StatusBanner = nextPlayerTurn ? "FOUL! YOUR TURN" : "FOUL! AI'S TURN";
+                StatusBanner = nextPlayerTurn ? "FOUL! WHITE'S TURN" : (VersusAi ? "FOUL! AI'S TURN" : "FOUL! BLACK'S TURN");
             }
             else if (QueenOwner == -1)
             {
-                StatusBanner = nextPlayerTurn ? "COVER THE QUEEN!" : "AI COVERING QUEEN...";
+                StatusBanner = nextPlayerTurn ? "COVER THE QUEEN!" : (VersusAi ? "AI COVERING QUEEN..." : "BLACK: COVER THE QUEEN!");
             }
             else
             {
                 StatusBanner = nextPlayerTurn
-                    ? "YOUR TURN — DRAG BACK TO SHOOT"
-                    : (VersusAi ? "AI THINKING..." : "BLACK'S TURN — DRAG BACK TO SHOOT");
+                    ? (VersusAi ? "YOUR TURN — DRAG BACK TO SHOOT" : "WHITE'S TURN — SLIDE OR SHOOT")
+                    : (VersusAi ? "AI THINKING..." : "BLACK'S TURN — SLIDE OR SHOOT");
             }
 
             if (!nextPlayerTurn && VersusAi && !IsOnlineMode)
@@ -625,38 +1395,71 @@ namespace Carrom
 
         private void ReturnPieceToCenter(PieceType type)
         {
-            foreach (var c in coins)
+            for (int i = 0; i < coins.Count; i++)
             {
+                var c = coins[i];
                 if (c != null && c.pieceType == type && c.IsPocketed)
                 {
                     Vector3 spot = FindClearCenterSpot();
                     c.ResetPiece(spot);
+                    if (IsOnlineMode && IsLocalPlayerHost)
+                    {
+                        CarromNetworkGame.Instance?.NotifyPieceReturnedRpc(i, spot);
+                    }
                     return;
                 }
             }
         }
 
+        public void ApplyNetworkPiecePocketed(int coinIndex, Vector3 pocketCenter)
+        {
+            if (IsLocalPlayerHost || coinIndex < 0 || coinIndex >= coins.Count) return;
+            var c = coins[coinIndex];
+            if (c != null) c.Pocket(pocketCenter, fromNetwork: true);
+        }
+
+        public void ApplyNetworkPieceReturned(int coinIndex, Vector3 pos)
+        {
+            if (IsLocalPlayerHost || coinIndex < 0 || coinIndex >= coins.Count) return;
+            var c = coins[coinIndex];
+            if (c != null) c.ResetPiece(pos);
+        }
+
         private Vector3 FindClearCenterSpot()
         {
-            for (int i = 0; i < 12; i++)
+            // Search outward in concentric rings so returned Queen/coins never spawn overlapping another piece
+            float[] rings = { 0f, 0.36f, 0.72f, 1.08f, 1.44f, 1.80f };
+            for (int rIdx = 0; rIdx < rings.Length; rIdx++)
             {
-                float angle = i * Mathf.PI / 6f;
-                float r = (i == 0) ? 0f : 0.48f;
-                Vector3 candidate = new Vector3(Mathf.Cos(angle) * r, 0.06f, Mathf.Sin(angle) * r);
-                bool clear = true;
-                foreach (var c in coins)
+                float r = rings[rIdx];
+                int slots = rIdx == 0 ? 1 : 12 + (rIdx - 1) * 4;
+                for (int i = 0; i < slots; i++)
                 {
-                    if (c == null || c.IsPocketed) continue;
-                    if (Vector2.Distance(new Vector2(candidate.x, candidate.z),
-                        new Vector2(c.transform.position.x, c.transform.position.z)) < 0.46f)
+                    float angle = (i * 2f * Mathf.PI) / slots;
+                    Vector3 candidate = new Vector3(Mathf.Cos(angle) * r, 0.049f, Mathf.Sin(angle) * r);
+                    bool clear = true;
+                    foreach (var c in coins)
                     {
-                        clear = false;
-                        break;
+                        if (c == null || c.IsPocketed) continue;
+                        if (Vector2.Distance(new Vector2(candidate.x, candidate.z),
+                            new Vector2(c.transform.position.x, c.transform.position.z)) < 0.35f)
+                        {
+                            clear = false;
+                            break;
+                        }
                     }
+                    if (clear && striker != null && !striker.IsPocketed)
+                    {
+                        if (Vector2.Distance(new Vector2(candidate.x, candidate.z),
+                            new Vector2(striker.transform.position.x, striker.transform.position.z)) < 0.42f)
+                        {
+                            clear = false;
+                        }
+                    }
+                    if (clear) return candidate;
                 }
-                if (clear) return candidate;
             }
-            return new Vector3(0f, 0.06f, 0f);
+            return new Vector3(0f, 0.049f, 0f);
         }
 
         private void RecountPieces()
@@ -691,7 +1494,7 @@ namespace Carrom
                     Vector3 toPocket = pocket - c.transform.position;
                     toPocket.y = 0f;
                     float distToPocket = toPocket.magnitude;
-                    Vector3 ghostPos = c.transform.position - toPocket.normalized * 0.44f;
+                    Vector3 ghostPos = c.transform.position - toPocket.normalized * 0.38f;
 
                     float distToShot = Vector3.Distance(striker.transform.position, ghostPos);
                     Vector3 shotDir = ghostPos - striker.transform.position;

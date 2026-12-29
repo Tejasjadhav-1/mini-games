@@ -1,0 +1,28 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 312e94180b0e15240963d9686b249913, type: 3}
+  m_Name: Game_Carrom
+  m_EditorClassIdentifier: Assembly-CSharp::Carrom.GameDefinition
+  gameId: carrom
+  displayName: CARROM
+  sceneName: Carrom
+  isAvailable: 1
+  comingSoonLabel: PLAYABLE
+  supportsSolo: 1
+  supportsLocal2P: 1
+  supportsOnline: 1
+  accentColor: {r: 0.9490196, g: 0.69411767, b: 0.20392157, a: 1}
+  howToPlayText: 'Drag the striker sideways along your baseline (or use A/D / Arrow keys) to position it.
+
+    Pull back from the striker to aim & charge, then release to shoot.
+
+    Pocket all 9 of your coins before your opponent. Cover the red Queen by pocketing one of your coins on the same or next shot!'

@@ -23,6 +23,7 @@ namespace Carrom.Editor
             EnsureDir("Assets/Scenes");
             EnsureDir("Assets/Materials");
             EnsureDir("Assets/Settings");
+            EnsureDir("Assets/UI");
 
             if (!AssetDatabase.IsValidFolder("Assets/TextMesh Pro"))
             {
@@ -425,24 +426,38 @@ namespace Carrom.Editor
             scaler.matchWidthOrHeight = 0.5f;
             canvasGo.AddComponent<GraphicRaycaster>();
 
+            var roundedSprite = GetOrCreateRoundedSprite("Assets/UI/RoundedRect.png", 64, 16);
+            var circleSprite = GetOrCreateCircleSprite("Assets/UI/Circle.png", 64);
+
             var shell = mgrGo.AddComponent<CarromShellUI>();
 
-            // Title Panel
+            // Title Panel (centered Parlor Card)
             var titlePanel = CreatePanel("TitlePanel", canvasGo.transform, new Color(0f, 0f, 0f, 0f));
-            var titleTmp = CreateText("TitleText", titlePanel.transform, "CARROM", 110, Palette.UiAccent, FontStyles.Bold);
-            SetAnchors(titleTmp.rectTransform, new Vector2(0.5f, 0.72f), new Vector2(0.5f, 0.72f), new Vector2(700f, 140f));
+            var titleCard = CreateCard("TitleCard", titlePanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.5f, 0.5f), new Vector2(540f, 600f), Palette.InlayLine);
 
-            var playBtn = CreateButton("PlayButton", titlePanel.transform, "PLAY SOLO (VS AI)", new Vector2(0.5f, 0.52f), new Vector2(300f, 58f));
-            var hostBtn = CreateButton("HostOnlineButton", titlePanel.transform, "HOST ONLINE", new Vector2(0.5f, 0.42f), new Vector2(300f, 58f));
+            var titleTmp = CreateText("TitleText", titleCard.transform, "CARROM", 84, Palette.UiAccent, FontStyles.Bold);
+            titleTmp.characterSpacing = 8f;
+            SetAnchors(titleTmp.rectTransform, new Vector2(0.5f, 0.84f), new Vector2(0.5f, 0.84f), new Vector2(480f, 100f));
 
-            var codeInput = CreateInputField("JoinCodeInput", titlePanel.transform, "ENTER ROOM CODE", new Vector2(0.43f, 0.32f), new Vector2(210f, 52f));
-            var joinBtn = CreateButton("JoinOnlineButton", titlePanel.transform, "JOIN", new Vector2(0.58f, 0.32f), new Vector2(120f, 52f));
+            var subTmp = CreateText("SubtitleText", titleCard.transform, "PARLOR TABLETOP  ·  3D", 18, Palette.UiTextMuted, FontStyles.Bold);
+            subTmp.characterSpacing = 5f;
+            SetAnchors(subTmp.rectTransform, new Vector2(0.5f, 0.74f), new Vector2(0.5f, 0.74f), new Vector2(440f, 30f));
 
-            var sessionTxt = CreateText("SessionStatusText", titlePanel.transform, "", 22, Palette.UiTextLight, FontStyles.Normal);
-            SetAnchors(sessionTxt.rectTransform, new Vector2(0.5f, 0.22f), new Vector2(0.5f, 0.22f), new Vector2(680f, 44f));
+            var divGo = CreatePanel("Divider", titleCard.transform, new Color(Palette.InlayLine.r, Palette.InlayLine.g, Palette.InlayLine.b, 0.5f));
+            SetAnchors(divGo.GetComponent<RectTransform>(), new Vector2(0.5f, 0.67f), new Vector2(0.5f, 0.67f), new Vector2(400f, 2f));
 
-            var promptTmp = CreateText("PromptText", titlePanel.transform, "CHOOSE SOLO OR ONLINE MATCH", 24, Palette.UiTextMuted, FontStyles.Normal);
-            SetAnchors(promptTmp.rectTransform, new Vector2(0.5f, 0.14f), new Vector2(0.5f, 0.14f), new Vector2(600f, 44f));
+            var playBtn = CreateButton("PlayButton", titleCard.transform, "PLAY SOLO (VS AI)", new Vector2(0.5f, 0.55f), new Vector2(360f, 60f), roundedSprite, isPrimary: true);
+            var hostBtn = CreateButton("HostOnlineButton", titleCard.transform, "HOST ONLINE", new Vector2(0.5f, 0.42f), new Vector2(360f, 56f), roundedSprite, isPrimary: false);
+
+            var codeInput = CreateInputField("JoinCodeInput", titleCard.transform, "ENTER ROOM CODE", new Vector2(0.38f, 0.29f), new Vector2(226f, 54f), roundedSprite);
+            var joinBtn = CreateButton("JoinOnlineButton", titleCard.transform, "JOIN", new Vector2(0.73f, 0.29f), new Vector2(120f, 54f), roundedSprite, isPrimary: false);
+
+            var sessionTxt = CreateText("SessionStatusText", titleCard.transform, "", 18, Palette.UiAccent, FontStyles.Normal);
+            SetAnchors(sessionTxt.rectTransform, new Vector2(0.5f, 0.17f), new Vector2(0.5f, 0.17f), new Vector2(460f, 40f));
+
+            var promptTmp = CreateText("PromptText", titleCard.transform, "CHOOSE SOLO OR ONLINE MATCH", 16, Palette.UiTextMuted, FontStyles.Normal);
+            promptTmp.characterSpacing = 3f;
+            SetAnchors(promptTmp.rectTransform, new Vector2(0.5f, 0.08f), new Vector2(0.5f, 0.08f), new Vector2(460f, 32f));
 
             shell.titlePanel = titlePanel;
             shell.titlePromptText = promptTmp;
@@ -451,69 +466,122 @@ namespace Carrom.Editor
 
             // HUD Panel
             var hudPanel = CreatePanel("HudPanel", canvasGo.transform, new Color(0f, 0f, 0f, 0f));
-            var topBar = CreatePanel("TopBar", hudPanel.transform, Palette.UiPanelBg);
-            SetAnchors(topBar.GetComponent<RectTransform>(), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(960f, 76f), new Vector2(0f, -54f));
 
-            var whiteTxt = CreateText("WhiteCount", topBar.transform, "WHITE  0/9", 26, Palette.CoinWhite, FontStyles.Bold);
-            SetAnchors(whiteTxt.rectTransform, new Vector2(0.16f, 0.5f), new Vector2(0.16f, 0.5f), new Vector2(220f, 44f));
+            var topBar = CreateCard("TopBar", hudPanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.5f, 1f), new Vector2(780f, 82f), Palette.InlayLine, new Vector2(0f, -56f));
 
-            var queenTxt = CreateText("QueenStatus", topBar.transform, "QUEEN: ON BOARD", 22, Palette.QueenRed, FontStyles.Bold);
-            SetAnchors(queenTxt.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(280f, 44f));
+            var whiteHighlight = CreateCard("WhiteTurnHighlight", topBar.transform, new Color(Palette.UiAccent.r, Palette.UiAccent.g, Palette.UiAccent.b, 0.18f), roundedSprite, new Vector2(0.18f, 0.5f), new Vector2(210f, 58f), Palette.UiAccent);
+            var whiteIcon = CreateIcon("WhiteCoinIcon", topBar.transform, circleSprite, Palette.CoinWhite, new Vector2(0.08f, 0.5f), new Vector2(36f, 36f));
+            var whiteTxt = CreateText("WhiteCount", topBar.transform, "WHITE  0/9", 24, Palette.CoinWhite, FontStyles.Bold);
+            SetAnchors(whiteTxt.rectTransform, new Vector2(0.21f, 0.5f), new Vector2(0.21f, 0.5f), new Vector2(170f, 44f));
 
-            var blackTxt = CreateText("BlackCount", topBar.transform, "BLACK  0/9", 26, Palette.UiTextLight, FontStyles.Bold);
-            SetAnchors(blackTxt.rectTransform, new Vector2(0.84f, 0.5f), new Vector2(0.84f, 0.5f), new Vector2(220f, 44f));
+            var queenIcon = CreateIcon("QueenIcon", topBar.transform, circleSprite, Palette.QueenRed, new Vector2(0.41f, 0.5f), new Vector2(24f, 24f));
+            var queenTxt = CreateText("QueenStatus", topBar.transform, "QUEEN: ON BOARD", 20, Palette.UiTextLight, FontStyles.Bold);
+            SetAnchors(queenTxt.rectTransform, new Vector2(0.53f, 0.5f), new Vector2(0.53f, 0.5f), new Vector2(210f, 44f));
 
-            var bannerTxt = CreateText("TurnBanner", hudPanel.transform, "YOUR TURN — DRAG BACK TO SHOOT", 26, Palette.UiAccent, FontStyles.Bold);
-            SetAnchors(bannerTxt.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(720f, 44f), new Vector2(0f, -118f));
+            var blackHighlight = CreateCard("BlackTurnHighlight", topBar.transform, new Color(Palette.UiAccent.r, Palette.UiAccent.g, Palette.UiAccent.b, 0.18f), roundedSprite, new Vector2(0.82f, 0.5f), new Vector2(210f, 58f), Palette.UiAccent);
+            var blackIcon = CreateIcon("BlackCoinIcon", topBar.transform, circleSprite, Palette.CoinBlack, new Vector2(0.72f, 0.5f), new Vector2(36f, 36f));
+            var blackTxt = CreateText("BlackCount", topBar.transform, "BLACK  0/9", 24, Palette.UiTextLight, FontStyles.Bold);
+            SetAnchors(blackTxt.rectTransform, new Vector2(0.85f, 0.5f), new Vector2(0.85f, 0.5f), new Vector2(170f, 44f));
 
-            var pauseBtn = CreateButton("PauseButton", hudPanel.transform, "PAUSE", new Vector2(0.94f, 0.94f), new Vector2(130f, 48f));
-            var roomCodeHud = CreateText("RoomCodeHud", hudPanel.transform, "", 22, Palette.UiAccent, FontStyles.Bold);
-            SetAnchors(roomCodeHud.rectTransform, new Vector2(0.08f, 0.94f), new Vector2(0.08f, 0.94f), new Vector2(240f, 44f));
+            var bannerCard = CreateCard("TurnBannerPill", hudPanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.5f, 1f), new Vector2(480f, 42f), null, new Vector2(0f, -124f));
+            var bannerTxt = CreateText("TurnBanner", bannerCard.transform, "YOUR TURN — DRAG BACK TO SHOOT", 20, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(bannerTxt.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(460f, 36f));
 
-            var baseSlider = CreateSlider("BaselineSlider", hudPanel.transform, new Vector2(0.5f, 0.06f), new Vector2(520f, 36f));
+            var roomPill = CreateCard("RoomCodePill", hudPanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.09f, 0.94f), new Vector2(210f, 46f), Palette.UiAccent);
+            var roomCodeHud = CreateText("RoomCodeHud", roomPill.transform, "", 20, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(roomCodeHud.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(196f, 36f));
+            roomPill.SetActive(false);
+
+            var pauseBtn = CreateButton("PauseButton", hudPanel.transform, "II  PAUSE", new Vector2(0.93f, 0.94f), new Vector2(140f, 48f), roundedSprite, isPrimary: false);
+
+            // Bottom Striker + Power Bar
+            var bottomBar = CreateCard("BottomControlBar", hudPanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.5f, 0f), new Vector2(720f, 74f), Palette.InlayLine, new Vector2(0f, 54f));
+            var strikerLbl = CreateText("StrikerLbl", bottomBar.transform, "STRIKER", 16, Palette.UiTextMuted, FontStyles.Bold);
+            strikerLbl.characterSpacing = 2f;
+            SetAnchors(strikerLbl.rectTransform, new Vector2(0.10f, 0.5f), new Vector2(0.10f, 0.5f), new Vector2(110f, 32f));
+
+            var baseSlider = CreateSlider("BaselineSlider", bottomBar.transform, new Vector2(0.43f, 0.5f), new Vector2(340f, 34f), roundedSprite, circleSprite);
+
+            var pwrLbl = CreateText("PowerLbl", bottomBar.transform, "POWER", 14, Palette.UiTextMuted, FontStyles.Bold);
+            pwrLbl.characterSpacing = 2f;
+            SetAnchors(pwrLbl.rectTransform, new Vector2(0.75f, 0.68f), new Vector2(0.75f, 0.68f), new Vector2(120f, 22f));
+
+            var pwrTrack = CreateCard("PowerTrack", bottomBar.transform, Palette.UiButtonBg, roundedSprite, new Vector2(0.82f, 0.36f), new Vector2(180f, 16f), null);
+            var pwrFillGo = new GameObject("PowerFill");
+            pwrFillGo.transform.SetParent(pwrTrack.transform, false);
+            var pwrRt = pwrFillGo.AddComponent<RectTransform>();
+            pwrRt.anchorMin = Vector2.zero;
+            pwrRt.anchorMax = Vector2.one;
+            pwrRt.offsetMin = Vector2.zero;
+            pwrRt.offsetMax = Vector2.zero;
+            var pwrImg = pwrFillGo.AddComponent<Image>();
+            pwrImg.sprite = roundedSprite;
+            pwrImg.type = Image.Type.Filled;
+            pwrImg.fillMethod = Image.FillMethod.Horizontal;
+            pwrImg.fillAmount = 0f;
+            pwrImg.color = Palette.UiAccent;
+            pwrImg.raycastTarget = false;
+
+            var pwrPct = CreateText("PowerPercent", bottomBar.transform, "READY", 14, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(pwrPct.rectTransform, new Vector2(0.89f, 0.68f), new Vector2(0.89f, 0.68f), new Vector2(80f, 22f));
 
             shell.hudPanel = hudPanel;
+            shell.roomCodePill = roomPill;
             shell.roomCodeHudText = roomCodeHud;
             shell.whiteCountText = whiteTxt;
             shell.blackCountText = blackTxt;
             shell.queenStatusText = queenTxt;
             shell.turnBannerText = bannerTxt;
             shell.baselineSlider = baseSlider;
+            shell.powerBarFill = pwrImg;
+            shell.powerPercentText = pwrPct;
+            shell.whiteTurnHighlight = whiteHighlight;
+            shell.blackTurnHighlight = blackHighlight;
 
             // Pause Panel
             var pausePanel = CreatePanel("PausePanel", canvasGo.transform, Palette.UiScrim);
-            var pauseTitle = CreateText("PauseTitle", pausePanel.transform, "PAUSED", 64, Palette.UiAccent, FontStyles.Bold);
-            SetAnchors(pauseTitle.rectTransform, new Vector2(0.5f, 0.68f), new Vector2(0.5f, 0.68f), new Vector2(400f, 90f));
-            var resumeBtn = CreateButton("ResumeBtn", pausePanel.transform, "RESUME", new Vector2(0.5f, 0.52f), new Vector2(240f, 58f));
-            var settingsBtn = CreateButton("SettingsBtn", pausePanel.transform, "SETTINGS", new Vector2(0.5f, 0.42f), new Vector2(240f, 58f));
-            var restartPauseBtn = CreateButton("RestartPauseBtn", pausePanel.transform, "RESTART", new Vector2(0.5f, 0.32f), new Vector2(240f, 58f));
+            var pauseCard = CreateCard("PauseCard", pausePanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.5f, 0.5f), new Vector2(420f, 380f), Palette.InlayLine);
+            var pauseTitle = CreateText("PauseTitle", pauseCard.transform, "PAUSED", 54, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(pauseTitle.rectTransform, new Vector2(0.5f, 0.80f), new Vector2(0.5f, 0.80f), new Vector2(360f, 70f));
+            var resumeBtn = CreateButton("ResumeBtn", pauseCard.transform, "RESUME", new Vector2(0.5f, 0.56f), new Vector2(260f, 56f), roundedSprite, isPrimary: true);
+            var settingsBtn = CreateButton("SettingsBtn", pauseCard.transform, "SETTINGS", new Vector2(0.5f, 0.38f), new Vector2(260f, 54f), roundedSprite, isPrimary: false);
+            var restartPauseBtn = CreateButton("RestartPauseBtn", pauseCard.transform, "RESTART", new Vector2(0.5f, 0.20f), new Vector2(260f, 54f), roundedSprite, isPrimary: false);
             shell.pausePanel = pausePanel;
 
             // Settings Panel
             var settingsPanel = CreatePanel("SettingsPanel", canvasGo.transform, Palette.UiScrim);
-            var setTitle = CreateText("SettingsTitle", settingsPanel.transform, "AUDIO", 56, Palette.UiAccent, FontStyles.Bold);
-            SetAnchors(setTitle.rectTransform, new Vector2(0.5f, 0.70f), new Vector2(0.5f, 0.70f), new Vector2(400f, 80f));
-            var musLbl = CreateText("MusicLabel", settingsPanel.transform, "MUSIC", 26, Palette.UiTextLight, FontStyles.Bold);
-            SetAnchors(musLbl.rectTransform, new Vector2(0.5f, 0.58f), new Vector2(0.5f, 0.58f), new Vector2(300f, 36f));
-            var musSlider = CreateSlider("MusicSlider", settingsPanel.transform, new Vector2(0.5f, 0.52f), new Vector2(380f, 34f));
-            var sfxLbl = CreateText("SfxLabel", settingsPanel.transform, "SFX", 26, Palette.UiTextLight, FontStyles.Bold);
-            SetAnchors(sfxLbl.rectTransform, new Vector2(0.5f, 0.44f), new Vector2(0.5f, 0.44f), new Vector2(300f, 36f));
-            var sfxSlider = CreateSlider("SfxSlider", settingsPanel.transform, new Vector2(0.5f, 0.38f), new Vector2(380f, 34f));
-            var backBtn = CreateButton("BackBtn", settingsPanel.transform, "BACK", new Vector2(0.5f, 0.25f), new Vector2(220f, 56f));
+            var setCard = CreateCard("SettingsCard", settingsPanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.5f, 0.5f), new Vector2(480f, 400f), Palette.InlayLine);
+            var setTitle = CreateText("SettingsTitle", setCard.transform, "AUDIO", 48, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(setTitle.rectTransform, new Vector2(0.5f, 0.82f), new Vector2(0.5f, 0.82f), new Vector2(380f, 64f));
+
+            var musLbl = CreateText("MusicLabel", setCard.transform, "MUSIC", 20, Palette.UiTextLight, FontStyles.Bold);
+            SetAnchors(musLbl.rectTransform, new Vector2(0.24f, 0.62f), new Vector2(0.24f, 0.62f), new Vector2(140f, 32f));
+            var musVal = CreateText("MusicValue", setCard.transform, "65%", 20, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(musVal.rectTransform, new Vector2(0.76f, 0.62f), new Vector2(0.76f, 0.62f), new Vector2(100f, 32f));
+            var musSlider = CreateSlider("MusicSlider", setCard.transform, new Vector2(0.5f, 0.53f), new Vector2(360f, 34f), roundedSprite, circleSprite);
+
+            var sfxLbl = CreateText("SfxLabel", setCard.transform, "SFX", 20, Palette.UiTextLight, FontStyles.Bold);
+            SetAnchors(sfxLbl.rectTransform, new Vector2(0.24f, 0.40f), new Vector2(0.24f, 0.40f), new Vector2(140f, 32f));
+            var sfxVal = CreateText("SfxValue", setCard.transform, "85%", 20, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(sfxVal.rectTransform, new Vector2(0.76f, 0.40f), new Vector2(0.76f, 0.40f), new Vector2(100f, 32f));
+            var sfxSlider = CreateSlider("SfxSlider", setCard.transform, new Vector2(0.5f, 0.31f), new Vector2(360f, 34f), roundedSprite, circleSprite);
+
+            var backBtn = CreateButton("BackBtn", setCard.transform, "BACK", new Vector2(0.5f, 0.14f), new Vector2(220f, 52f), roundedSprite, isPrimary: false);
             shell.settingsPanel = settingsPanel;
             shell.musicSlider = musSlider;
             shell.sfxSlider = sfxSlider;
+            shell.musicValueText = musVal;
+            shell.sfxValueText = sfxVal;
 
             // Ended Panel
             var endedPanel = CreatePanel("EndedPanel", canvasGo.transform, Palette.UiScrim);
-            var endBanner = CreatePanel("EndBannerCard", endedPanel.transform, Palette.UiPanelBg);
+            var endBanner = CreateCard("EndBannerCard", endedPanel.transform, Palette.UiPanelBg, roundedSprite, new Vector2(0.5f, 0.52f), new Vector2(600f, 350f), Palette.UiAccent);
             var endRect = endBanner.GetComponent<RectTransform>();
-            SetAnchors(endRect, new Vector2(0.5f, 0.54f), new Vector2(0.5f, 0.54f), new Vector2(640f, 320f));
-            var endTitle = CreateText("EndTitle", endBanner.transform, "VICTORY", 72, Palette.UiAccent, FontStyles.Bold);
-            SetAnchors(endTitle.rectTransform, new Vector2(0.5f, 0.72f), new Vector2(0.5f, 0.72f), new Vector2(560f, 90f));
-            var endStats = CreateText("EndStats", endBanner.transform, "", 26, Palette.UiTextLight, FontStyles.Normal);
-            SetAnchors(endStats.rectTransform, new Vector2(0.5f, 0.40f), new Vector2(0.5f, 0.40f), new Vector2(580f, 90f));
-            var restartEndBtn = CreateButton("PlayAgainBtn", endBanner.transform, "PLAY AGAIN", new Vector2(0.5f, 0.16f), new Vector2(260f, 60f));
+            var endTitle = CreateText("EndTitle", endBanner.transform, "VICTORY", 68, Palette.UiAccent, FontStyles.Bold);
+            SetAnchors(endTitle.rectTransform, new Vector2(0.5f, 0.74f), new Vector2(0.5f, 0.74f), new Vector2(520f, 84f));
+            var endStats = CreateText("EndStats", endBanner.transform, "", 24, Palette.UiTextLight, FontStyles.Normal);
+            SetAnchors(endStats.rectTransform, new Vector2(0.5f, 0.44f), new Vector2(0.5f, 0.44f), new Vector2(520f, 90f));
+            var restartEndBtn = CreateButton("PlayAgainBtn", endBanner.transform, "PLAY AGAIN", new Vector2(0.5f, 0.18f), new Vector2(260f, 58f), roundedSprite, isPrimary: true);
             shell.endedPanel = endedPanel;
             shell.endTitleText = endTitle;
             shell.endStatsText = endStats;
@@ -567,22 +635,77 @@ namespace Carrom.Editor
             return tmp;
         }
 
-        private static Button CreateButton(string name, Transform parent, string label, Vector2 anchor, Vector2 size)
+        private static GameObject CreateCard(string name, Transform parent, Color bgColor, Sprite rounded, Vector2 anchor, Vector2 size, Color? borderColor, Vector2? offset = null)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            SetAnchors(rt, anchor, anchor, size, offset);
+            var img = go.AddComponent<Image>();
+            img.sprite = rounded;
+            img.type = Image.Type.Sliced;
+            img.color = bgColor;
+            img.raycastTarget = false;
+
+            var shadow = go.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.45f);
+            shadow.effectDistance = new Vector2(0f, -6f);
+
+            if (borderColor.HasValue)
+            {
+                var outline = go.AddComponent<Outline>();
+                outline.effectColor = borderColor.Value;
+                outline.effectDistance = new Vector2(2f, -2f);
+            }
+            return go;
+        }
+
+        private static Image CreateIcon(string name, Transform parent, Sprite sprite, Color color, Vector2 anchor, Vector2 size)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             var rt = go.AddComponent<RectTransform>();
             SetAnchors(rt, anchor, anchor, size);
             var img = go.AddComponent<Image>();
-            img.color = Palette.UiButtonBg;
+            img.sprite = sprite;
+            img.color = color;
+            img.raycastTarget = false;
+            var outline = go.AddComponent<Outline>();
+            outline.effectColor = Palette.InlayLine;
+            outline.effectDistance = new Vector2(1.5f, -1.5f);
+            return img;
+        }
+
+        private static Button CreateButton(string name, Transform parent, string label, Vector2 anchor, Vector2 size, Sprite rounded, bool isPrimary)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            SetAnchors(rt, anchor, anchor, size);
+            var img = go.AddComponent<Image>();
+            img.sprite = rounded;
+            img.type = Image.Type.Sliced;
+            Color baseCol = isPrimary ? Palette.UiAccent : Palette.UiButtonBg;
+            img.color = baseCol;
+
+            var outline = go.AddComponent<Outline>();
+            outline.effectColor = isPrimary ? Palette.StrikerInner : Palette.InlayLine;
+            outline.effectDistance = new Vector2(1.5f, -1.5f);
+
+            var shadow = go.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.4f);
+            shadow.effectDistance = new Vector2(0f, -4f);
+
             var btn = go.AddComponent<Button>();
             var colors = btn.colors;
-            colors.normalColor = Palette.UiButtonBg;
-            colors.highlightedColor = Palette.FrameWood;
-            colors.pressedColor = Palette.UiAccent;
+            colors.normalColor = Color.white;
+            colors.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
+            colors.pressedColor = new Color(0.85f, 0.85f, 0.85f, 1f);
+            colors.fadeDuration = 0.12f;
             btn.colors = colors;
 
-            var txt = CreateText("Label", go.transform, label, 24, Palette.UiTextLight, FontStyles.Bold);
+            var txtColor = isPrimary ? Palette.PocketDark : Palette.UiTextLight;
+            var txt = CreateText("Label", go.transform, label, 22, txtColor, FontStyles.Bold);
             txt.rectTransform.anchorMin = Vector2.zero;
             txt.rectTransform.anchorMax = Vector2.one;
             txt.rectTransform.offsetMin = Vector2.zero;
@@ -590,7 +713,7 @@ namespace Carrom.Editor
             return btn;
         }
 
-        private static Slider CreateSlider(string name, Transform parent, Vector2 anchor, Vector2 size)
+        private static Slider CreateSlider(string name, Transform parent, Vector2 anchor, Vector2 size, Sprite rounded, Sprite circle)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -600,17 +723,20 @@ namespace Carrom.Editor
             var bg = new GameObject("Background");
             bg.transform.SetParent(go.transform, false);
             var bgRt = bg.AddComponent<RectTransform>();
-            bgRt.anchorMin = new Vector2(0f, 0.3f);
-            bgRt.anchorMax = new Vector2(1f, 0.7f);
+            bgRt.anchorMin = new Vector2(0f, 0.32f);
+            bgRt.anchorMax = new Vector2(1f, 0.68f);
             bgRt.offsetMin = Vector2.zero;
             bgRt.offsetMax = Vector2.zero;
-            bg.AddComponent<Image>().color = Palette.UiButtonBg;
+            var bgImg = bg.AddComponent<Image>();
+            bgImg.sprite = rounded;
+            bgImg.type = Image.Type.Sliced;
+            bgImg.color = Palette.UiButtonBg;
 
             var fillArea = new GameObject("Fill Area");
             fillArea.transform.SetParent(go.transform, false);
             var faRt = fillArea.AddComponent<RectTransform>();
-            faRt.anchorMin = new Vector2(0f, 0.3f);
-            faRt.anchorMax = new Vector2(1f, 0.7f);
+            faRt.anchorMin = new Vector2(0f, 0.32f);
+            faRt.anchorMax = new Vector2(1f, 0.68f);
             faRt.offsetMin = Vector2.zero;
             faRt.offsetMax = Vector2.zero;
 
@@ -621,21 +747,29 @@ namespace Carrom.Editor
             fRt.anchorMax = Vector2.one;
             fRt.offsetMin = Vector2.zero;
             fRt.offsetMax = Vector2.zero;
-            fill.AddComponent<Image>().color = Palette.UiAccent;
+            var fillImg = fill.AddComponent<Image>();
+            fillImg.sprite = rounded;
+            fillImg.type = Image.Type.Sliced;
+            fillImg.color = Palette.UiAccent;
 
             var handleArea = new GameObject("Handle Slide Area");
             handleArea.transform.SetParent(go.transform, false);
             var haRt = handleArea.AddComponent<RectTransform>();
             haRt.anchorMin = Vector2.zero;
             haRt.anchorMax = Vector2.one;
-            haRt.offsetMin = new Vector2(10f, 0f);
-            haRt.offsetMax = new Vector2(-10f, 0f);
+            haRt.offsetMin = new Vector2(12f, 0f);
+            haRt.offsetMax = new Vector2(-12f, 0f);
 
             var handle = new GameObject("Handle");
             handle.transform.SetParent(handleArea.transform, false);
             var hRt = handle.AddComponent<RectTransform>();
-            hRt.sizeDelta = new Vector2(26f, 26f);
-            handle.AddComponent<Image>().color = Palette.UiTextLight;
+            hRt.sizeDelta = new Vector2(28f, 28f);
+            var hImg = handle.AddComponent<Image>();
+            hImg.sprite = circle;
+            hImg.color = Palette.StrikerInner;
+            var hOut = handle.AddComponent<Outline>();
+            hOut.effectColor = Palette.UiAccent;
+            hOut.effectDistance = new Vector2(2f, -2f);
 
             var slider = go.AddComponent<Slider>();
             slider.fillRect = fRt;
@@ -646,23 +780,29 @@ namespace Carrom.Editor
             return slider;
         }
 
-        private static TMP_InputField CreateInputField(string name, Transform parent, string placeholderText, Vector2 anchor, Vector2 size)
+        private static TMP_InputField CreateInputField(string name, Transform parent, string placeholderText, Vector2 anchor, Vector2 size, Sprite rounded)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             var rt = go.AddComponent<RectTransform>();
             SetAnchors(rt, anchor, anchor, size);
-            go.AddComponent<Image>().color = Palette.UiPanelBg;
+            var img = go.AddComponent<Image>();
+            img.sprite = rounded;
+            img.type = Image.Type.Sliced;
+            img.color = Palette.UiButtonBg;
+            var outline = go.AddComponent<Outline>();
+            outline.effectColor = Palette.InlayLine;
+            outline.effectDistance = new Vector2(1.5f, -1.5f);
 
             var textArea = new GameObject("Text Area");
             textArea.transform.SetParent(go.transform, false);
             var taRt = textArea.AddComponent<RectTransform>();
             taRt.anchorMin = Vector2.zero;
             taRt.anchorMax = Vector2.one;
-            taRt.offsetMin = new Vector2(12f, 4f);
-            taRt.offsetMax = new Vector2(-12f, -4f);
+            taRt.offsetMin = new Vector2(14f, 4f);
+            taRt.offsetMax = new Vector2(-14f, -4f);
 
-            var ph = CreateText("Placeholder", textArea.transform, placeholderText, 20, Palette.UiTextMuted, FontStyles.Italic);
+            var ph = CreateText("Placeholder", textArea.transform, placeholderText, 18, Palette.UiTextMuted, FontStyles.Italic);
             ph.rectTransform.anchorMin = Vector2.zero;
             ph.rectTransform.anchorMax = Vector2.one;
             ph.rectTransform.offsetMin = Vector2.zero;
@@ -680,6 +820,71 @@ namespace Carrom.Editor
             input.placeholder = ph;
             input.characterLimit = 10;
             return input;
+        }
+
+        private static Sprite GetOrCreateRoundedSprite(string assetPath, int size, int radius)
+        {
+            if (!File.Exists(assetPath))
+            {
+                var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+                var pixels = new Color32[size * size];
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        float dx = Mathf.Max(0f, Mathf.Max(radius - x - 0.5f, x - (size - radius) + 0.5f));
+                        float dy = Mathf.Max(0f, Mathf.Max(radius - y - 0.5f, y - (size - radius) + 0.5f));
+                        float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                        byte a = (byte)(Mathf.Clamp01(radius - dist + 0.5f) * 255f);
+                        pixels[y * size + x] = new Color32(255, 255, 255, a);
+                    }
+                }
+                tex.SetPixels32(pixels);
+                File.WriteAllBytes(assetPath, tex.EncodeToPNG());
+                Object.DestroyImmediate(tex);
+                AssetDatabase.ImportAsset(assetPath);
+            }
+
+            var imp = AssetImporter.GetAtPath(assetPath) as TextureImporter;
+            if (imp != null)
+            {
+                imp.textureType = TextureImporterType.Sprite;
+                imp.spriteBorder = new Vector4(radius, radius, radius, radius);
+                imp.SaveAndReimport();
+            }
+            return AssetDatabase.LoadAssetAtPath<Sprite>(assetPath);
+        }
+
+        private static Sprite GetOrCreateCircleSprite(string assetPath, int size)
+        {
+            if (!File.Exists(assetPath))
+            {
+                var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+                var pixels = new Color32[size * size];
+                float r = size * 0.5f - 1f;
+                float c = size * 0.5f;
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        float dist = Mathf.Sqrt((x + 0.5f - c) * (x + 0.5f - c) + (y + 0.5f - c) * (y + 0.5f - c));
+                        byte a = (byte)(Mathf.Clamp01(r - dist + 0.5f) * 255f);
+                        pixels[y * size + x] = new Color32(255, 255, 255, a);
+                    }
+                }
+                tex.SetPixels32(pixels);
+                File.WriteAllBytes(assetPath, tex.EncodeToPNG());
+                Object.DestroyImmediate(tex);
+                AssetDatabase.ImportAsset(assetPath);
+            }
+
+            var imp = AssetImporter.GetAtPath(assetPath) as TextureImporter;
+            if (imp != null)
+            {
+                imp.textureType = TextureImporterType.Sprite;
+                imp.SaveAndReimport();
+            }
+            return AssetDatabase.LoadAssetAtPath<Sprite>(assetPath);
         }
 
         private static void SetAnchors(RectTransform rt, Vector2 min, Vector2 max, Vector2 size, Vector2? offset = null)

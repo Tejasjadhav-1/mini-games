@@ -1,0 +1,28 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 312e94180b0e15240963d9686b249913, type: 3}
+  m_Name: Game_TicTacToe
+  m_EditorClassIdentifier: Assembly-CSharp::Carrom.GameDefinition
+  gameId: tictactoe
+  displayName: TIC-TAC-TOE
+  sceneName: TicTacToe
+  isAvailable: 1
+  comingSoonLabel: PLAYABLE
+  supportsSolo: 1
+  supportsLocal2P: 1
+  supportsOnline: 1
+  accentColor: {r: 0.32, g: 0.78, b: 1, a: 1}
+  howToPlayText: 'Click an open tile to place X or O. Get three in a row to win!
+
+    INFINITE TWIST: Max 3 marks each — your pulsing oldest mark vanishes on your 4th move (zero draws!).
+
+    Play Solo vs AI (Easy / Medium / Unbeatable), 2P Local, or Online with a room code.'
