@@ -5,7 +5,8 @@ namespace TicTacToe
     /// <summary>
     /// Self-contained procedural audio synthesizer for Tic-Tac-Toe so it has zero dependencies on other games.
     /// </summary>
-    public class TicTacToeAudio : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class TicTacToeAudio : MonoBehaviour
     {
         public static TicTacToeAudio Instance { get; private set; }
 

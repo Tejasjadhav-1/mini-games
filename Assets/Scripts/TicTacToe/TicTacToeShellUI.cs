@@ -62,6 +62,15 @@ namespace TicTacToe
         public TextMeshProUGUI loadingStatusText;
         public RectTransform loadingSpinner;
 
+        [Header("Optional New Wood UI Sprites")]
+        public UnityEngine.UI.Image endTitleImage;
+        public UnityEngine.UI.Image endTitleBackdrop;
+        public Sprite victorySprite;
+        public Sprite defeatSprite;
+        public UnityEngine.UI.Image loadingTitleImage;
+        public UnityEngine.UI.Image loadingTitleBackdrop;
+        public Sprite connectingSprite;
+
         private RectTransform _endedCardRect;
         private TttGameState _lastRenderedState = TttGameState.Playing;
         private int _lastXWins = -1;
@@ -69,6 +78,10 @@ namespace TicTacToe
         private Coroutine _endedPopRoutine;
         private Coroutine _xBumpRoutine;
         private Coroutine _oBumpRoutine;
+        private Button _waitCopyBtn;
+        private TextMeshProUGUI _waitCopyLabel;
+        private Button _waitCancelBtn;
+        private GameObject _waitActionsRow;
 
         private void Awake()
         {
@@ -109,12 +122,12 @@ namespace TicTacToe
             var loop = TicTacToeGameLoop.Instance;
             if (loop == null) return;
 
-            if (loop.IsConnectingOnline && !loop.OnlineConnectFailed && loadingSpinner != null)
+            if ((loop.IsConnectingOnline || loop.IsWaitingForOpponent) && !loop.OnlineConnectFailed && loadingSpinner != null)
             {
                 loadingSpinner.Rotate(0f, 0f, -220f * Time.unscaledDeltaTime);
             }
 
-            if (loop.State == TttGameState.Playing && loop.timerEnabled)
+            if (loop.State == TttGameState.Playing && !loop.IsConnectingOnline && !loop.IsWaitingForOpponent && loop.timerEnabled)
             {
                 float ratio = Mathf.Clamp01(loop.TimeRemaining / Mathf.Max(0.1f, loop.turnDurationSeconds));
                 if (timerFillImage != null)
@@ -144,21 +157,32 @@ namespace TicTacToe
             var loop = TicTacToeGameLoop.Instance;
             if (loop == null) return;
 
-            bool connecting = loop.IsConnectingOnline;
+            bool connectingOrWaiting = loop.IsConnectingOnline || loop.IsWaitingForOpponent;
             if (loadingPanel != null)
             {
-                loadingPanel.SetActive(connecting);
-                if (loadingTitleText != null)
-                    loadingTitleText.text = loop.OnlineConnectFailed ? "CONNECTION FAILED" : "CONNECTING...";
-                if (loadingStatusText != null)
-                    loadingStatusText.text = loop.StatusBanner;
+                loadingPanel.SetActive(connectingOrWaiting);
+                if (connectingOrWaiting)
+                {
+                    EnsureWaitingActions();
+                    bool useConnectingArt = !loop.OnlineConnectFailed && !loop.IsWaitingForOpponent;
+                    string fallbackTitle = loop.OnlineConnectFailed
+                        ? "CONNECTION FAILED"
+                        : (loop.IsWaitingForOpponent ? "WAITING FOR OPPONENT" : "CONNECTING...");
+                    SetLoadingTitle(useConnectingArt, fallbackTitle);
+                    if (loadingStatusText != null)
+                    {
+                        loadingStatusText.text = loop.StatusBanner;
+                    }
+                    if (_waitActionsRow != null) _waitActionsRow.SetActive(true);
+                    if (_waitCopyBtn != null) _waitCopyBtn.gameObject.SetActive(loop.IsWaitingForOpponent && !loop.OnlineConnectFailed);
+                }
             }
-            if (hudPanel != null) hudPanel.SetActive(!connecting && loop.State != TttGameState.Paused);
-            if (pausePanel != null) pausePanel.SetActive(!connecting && loop.State == TttGameState.Paused);
-            if (endedPanel != null) endedPanel.SetActive(!connecting && loop.State == TttGameState.Ended);
+            if (hudPanel != null) hudPanel.SetActive(!connectingOrWaiting && loop.State != TttGameState.Paused);
+            if (pausePanel != null) pausePanel.SetActive(!connectingOrWaiting && loop.State == TttGameState.Paused);
+            if (endedPanel != null) endedPanel.SetActive(!connectingOrWaiting && loop.State == TttGameState.Ended);
 
             // Punchy OutBack pop-in on Victory / Champion card
-            if (!connecting && loop.State == TttGameState.Ended && _lastRenderedState != TttGameState.Ended && _endedCardRect != null && gameObject.activeInHierarchy)
+            if (!connectingOrWaiting && loop.State == TttGameState.Ended && _lastRenderedState != TttGameState.Ended && _endedCardRect != null && gameObject.activeInHierarchy)
             {
                 if (_endedPopRoutine != null) StopCoroutine(_endedPopRoutine);
                 _endedPopRoutine = StartCoroutine(PopCardOutBack(_endedCardRect, 0.34f));
@@ -260,18 +284,35 @@ namespace TicTacToe
 
             // Room Code Pill
             var svc = MultiplayerSessionService.Instance;
-            bool hasCode = loop.IsOnlineMode && svc != null && !string.IsNullOrEmpty(svc.JoinCode);
+            string code = !string.IsNullOrEmpty(loop.ActiveJoinCode)
+                ? loop.ActiveJoinCode
+                : (svc != null ? svc.JoinCode : string.Empty);
+            bool hasCode = loop.IsOnlineMode && !string.IsNullOrEmpty(code);
             if (roomCodePill != null) roomCodePill.SetActive(hasCode);
-            if (roomCodeText != null && hasCode) roomCodeText.text = $"CODE: {svc.JoinCode}";
+            if (roomCodeText != null && hasCode) roomCodeText.text = $"CODE: {code}";
 
             // Ended Panel
             if (loop.State == TttGameState.Ended)
             {
+                string titleStr = loop.IsDraw ? "DRAW!" : loop.StatusBanner;
+                string upper = titleStr != null ? titleStr.ToUpperInvariant() : string.Empty;
+                Sprite endArt = null;
+                if (!loop.IsDraw && !upper.Contains("CHAMPION"))
+                {
+                    if (upper.Contains("LOSE") || upper.Contains("DEFEAT")) endArt = defeatSprite;
+                    else if (upper.Contains("WIN") || upper.Contains("VICTORY")) endArt = victorySprite;
+                }
+                bool useEndArt = endTitleImage != null && endArt != null;
+                if (endTitleImage != null)
+                {
+                    endTitleImage.gameObject.SetActive(useEndArt);
+                    if (useEndArt) endTitleImage.sprite = endArt;
+                }
+                if (endTitleBackdrop != null) endTitleBackdrop.gameObject.SetActive(useEndArt);
                 if (endTitleText != null)
                 {
-                    endTitleText.text = loop.IsDraw
-                        ? "DRAW!"
-                        : (loop.StatusBanner);
+                    endTitleText.gameObject.SetActive(!useEndArt);
+                    endTitleText.text = titleStr;
                 }
                 if (endStatsText != null)
                 {
@@ -290,6 +331,94 @@ namespace TicTacToe
                 {
                     endRematchButtonLabel.text = loop.IsSeriesComplete ? "NEW MATCH" : "NEXT ROUND";
                 }
+            }
+        }
+
+        private void EnsureWaitingActions()
+        {
+            if (_waitActionsRow != null || loadingPanel == null) return;
+            Transform card = loadingPanel.transform.Find("LoadingCard");
+            if (card == null) card = loadingPanel.transform;
+
+            var oldBack = card.Find("BackToMenuBtn");
+            if (oldBack != null) oldBack.gameObject.SetActive(false);
+
+            var rowGo = new GameObject("WaitingActionsRow", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+            rowGo.transform.SetParent(card, false);
+            var rowRt = rowGo.GetComponent<RectTransform>();
+            rowRt.anchorMin = new Vector2(0.5f, 0f);
+            rowRt.anchorMax = new Vector2(0.5f, 0f);
+            rowRt.pivot = new Vector2(0.5f, 0f);
+            rowRt.anchoredPosition = new Vector2(0f, 22f);
+            rowRt.sizeDelta = new Vector2(460f, 52f);
+            var hlg = rowGo.GetComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 18f;
+            hlg.childAlignment = TextAnchor.MiddleCenter;
+            hlg.childControlWidth = false;
+            hlg.childControlHeight = false;
+
+            TMP_FontAsset font = loadingTitleText != null ? loadingTitleText.font : null;
+            _waitCopyBtn = CreateActionBtn(rowGo.transform, "CopyCodeBtn", "COPY CODE", font, new Color(0.90f, 0.68f, 0.20f, 1f), new Color(0.18f, 0.10f, 0.04f, 1f), out _waitCopyLabel);
+            _waitCopyBtn.onClick.AddListener(() =>
+            {
+                TicTacToeGameLoop.Instance?.CopyJoinCode();
+                if (_waitCopyLabel != null) _waitCopyLabel.text = "COPIED!";
+                StartCoroutine(ResetCopyLabelRoutine());
+            });
+
+            _waitCancelBtn = CreateActionBtn(rowGo.transform, "CancelWaitBtn", "CANCEL", font, new Color(0.32f, 0.22f, 0.16f, 1f), new Color(0.98f, 0.94f, 0.84f, 1f), out _);
+            _waitCancelBtn.onClick.AddListener(OnQuitToMenu);
+
+            _waitActionsRow = rowGo;
+        }
+
+        private IEnumerator ResetCopyLabelRoutine()
+        {
+            yield return new WaitForSecondsRealtime(1.2f);
+            if (_waitCopyLabel != null) _waitCopyLabel.text = "COPY CODE";
+        }
+
+        private static Button CreateActionBtn(Transform parent, string name, string text, TMP_FontAsset font, Color bgColor, Color textColor, out TextMeshProUGUI labelOut)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button));
+            go.transform.SetParent(parent, false);
+            var rt = go.GetComponent<RectTransform>();
+            rt.sizeDelta = new Vector2(180f, 46f);
+            var img = go.GetComponent<Image>();
+            img.color = bgColor;
+            var btn = go.GetComponent<Button>();
+
+            var txtGo = new GameObject("Label", typeof(RectTransform));
+            txtGo.transform.SetParent(go.transform, false);
+            var txtRt = txtGo.GetComponent<RectTransform>();
+            txtRt.anchorMin = Vector2.zero;
+            txtRt.anchorMax = Vector2.one;
+            txtRt.offsetMin = Vector2.zero;
+            txtRt.offsetMax = Vector2.zero;
+            var tmp = txtGo.AddComponent<TextMeshProUGUI>();
+            if (font != null) tmp.font = font;
+            tmp.text = text;
+            tmp.fontSize = 20f;
+            tmp.fontStyle = FontStyles.Bold;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.color = textColor;
+            labelOut = tmp;
+            return btn;
+        }
+
+        private void SetLoadingTitle(bool showConnectingArt, string fallbackText)
+        {
+            bool useArt = showConnectingArt && loadingTitleImage != null && connectingSprite != null;
+            if (loadingTitleImage != null)
+            {
+                loadingTitleImage.gameObject.SetActive(useArt);
+                if (useArt) loadingTitleImage.sprite = connectingSprite;
+            }
+            if (loadingTitleBackdrop != null) loadingTitleBackdrop.gameObject.SetActive(useArt);
+            if (loadingTitleText != null)
+            {
+                loadingTitleText.gameObject.SetActive(!useArt);
+                if (!useArt) loadingTitleText.text = fallbackText;
             }
         }
 

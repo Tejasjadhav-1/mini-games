@@ -13,7 +13,8 @@ namespace GameHub
     /// Game-agnostic launch handoff passed from the Main Menu hub into any game scene.
     /// Keeps individual games completely decoupled from each other.
     /// </summary>
-    public static class LaunchHandoff
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public static partial class LaunchHandoff
     {
         public static HubLaunchMode PendingMode { get; private set; } = HubLaunchMode.None;
         public static string PendingJoinCode { get; private set; } = string.Empty;

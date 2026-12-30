@@ -5,7 +5,8 @@ namespace Carrom
     /// <summary>
     /// Procedural audio synthesizer and volume-controlled playback layer (MusicVol, SFXVol, Pause ducking).
     /// </summary>
-    public class AudioSynth : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class AudioSynth : MonoBehaviour
     {
         public static AudioSynth Instance { get; private set; }
 

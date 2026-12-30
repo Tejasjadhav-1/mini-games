@@ -6,7 +6,8 @@ namespace Carrom
     /// <summary>
     /// Cinemachine 3.x camera controller: orbits on Title, frames the 3D board during play, shakes via Impulse.
     /// </summary>
-    public class CarromCameraRig : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class CarromCameraRig : MonoBehaviour
     {
         public static CarromCameraRig Instance { get; private set; }
 

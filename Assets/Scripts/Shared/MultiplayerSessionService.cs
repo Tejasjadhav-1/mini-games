@@ -21,7 +21,8 @@ namespace GameHub
     /// Reusable, game-agnostic online session service using Unity Services Auth + Multiplayer Services (Relay) + NGO.
     /// Any game scene (Carrom, Tic-Tac-Toe, future games) can attach or use this without depending on other games.
     /// </summary>
-    public class MultiplayerSessionService : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class MultiplayerSessionService : MonoBehaviour
     {
         public static MultiplayerSessionService Instance { get; private set; }
 
@@ -33,12 +34,30 @@ namespace GameHub
 
         public bool IsOnlineActive => NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening;
         public bool IsHost => NetworkManager.Singleton == null || !NetworkManager.Singleton.IsListening || NetworkManager.Singleton.IsServer;
+        public bool HasOpponent
+        {
+            get
+            {
+                var nm = NetworkManager.Singleton;
+                if (nm == null || !nm.IsListening) return false;
+                return nm.IsServer ? nm.ConnectedClientsIds.Count >= 2 : nm.IsConnectedClient;
+            }
+        }
 
         public event Action SessionUpdated;
+        public event Action OpponentJoinedEvent;
         public event Action<string> OpponentDisconnectedEvent;
 
         private bool _leavingIntentionally;
-        private bool _disconnectHooked;
+        private bool _callbacksHooked;
+
+        public static MultiplayerSessionService GetOrCreatePersistent()
+        {
+            if (Instance != null) return Instance;
+            var go = new GameObject("GameHub_MultiplayerSession");
+            DontDestroyOnLoad(go);
+            return go.AddComponent<MultiplayerSessionService>();
+        }
 
         private void Awake()
         {
@@ -48,28 +67,48 @@ namespace GameHub
                 return;
             }
             Instance = this;
+            if (transform.parent == null && gameObject.name == "GameHub_MultiplayerSession")
+            {
+                DontDestroyOnLoad(gameObject);
+            }
         }
 
         private void OnDestroy()
         {
-            UnhookDisconnectCallback();
+            UnhookNetworkCallbacks();
         }
 
-        private void HookDisconnectCallback()
+        public void EnsureNetworkCallbacksHooked()
         {
-            if (_disconnectHooked || NetworkManager.Singleton == null) return;
+            if (_callbacksHooked || NetworkManager.Singleton == null) return;
+            NetworkManager.Singleton.OnClientConnectedCallback += HandleClientConnected;
             NetworkManager.Singleton.OnClientDisconnectCallback += HandleClientDisconnected;
-            _disconnectHooked = true;
+            _callbacksHooked = true;
         }
 
-        private void UnhookDisconnectCallback()
+        private void UnhookNetworkCallbacks()
         {
-            if (!_disconnectHooked) return;
+            if (!_callbacksHooked) return;
             if (NetworkManager.Singleton != null)
             {
+                NetworkManager.Singleton.OnClientConnectedCallback -= HandleClientConnected;
                 NetworkManager.Singleton.OnClientDisconnectCallback -= HandleClientDisconnected;
             }
-            _disconnectHooked = false;
+            _callbacksHooked = false;
+        }
+
+        private void HandleClientConnected(ulong clientId)
+        {
+            if (_leavingIntentionally) return;
+            var nm = NetworkManager.Singleton;
+            if (nm == null || !nm.IsListening) return;
+
+            if (nm.IsServer && nm.ConnectedClientsIds.Count >= 2)
+            {
+                OpponentDisconnected = false;
+                SetStatus("Opponent connected — starting match!");
+                OpponentJoinedEvent?.Invoke();
+            }
         }
 
         private void HandleClientDisconnected(ulong clientId)
@@ -121,7 +160,7 @@ namespace GameHub
                 CurrentSession = await MultiplayerService.Instance.CreateSessionAsync(options);
                 JoinCode = CurrentSession.Code;
                 State = SessionState.Hosted;
-                HookDisconnectCallback();
+                EnsureNetworkCallbacksHooked();
                 SetStatus($"ROOM CODE: {JoinCode} — Waiting for opponent...");
                 onSuccess?.Invoke(JoinCode);
                 return JoinCode;
@@ -163,7 +202,7 @@ namespace GameHub
                 CurrentSession = await MultiplayerService.Instance.JoinSessionByCodeAsync(trimmed);
                 JoinCode = trimmed;
                 State = SessionState.Joined;
-                HookDisconnectCallback();
+                EnsureNetworkCallbacksHooked();
                 SetStatus($"Connected to {JoinCode}");
                 onSuccess?.Invoke();
                 return true;
@@ -184,7 +223,7 @@ namespace GameHub
             try
             {
                 _leavingIntentionally = true;
-                UnhookDisconnectCallback();
+                UnhookNetworkCallbacks();
                 OpponentDisconnected = false;
                 if (CurrentSession != null)
                 {

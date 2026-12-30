@@ -7,7 +7,8 @@ namespace TicTacToe
     /// Self-contained pooled particle bursts for Tic-Tac-Toe placements, Infinite Mode expirations,
     /// round wins, and Best-of-3 / Best-of-5 Champion celebrations. Zero dependencies on other games.
     /// </summary>
-    public class TicTacToeVfx : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class TicTacToeVfx : MonoBehaviour
     {
         public static TicTacToeVfx Instance { get; private set; }
 

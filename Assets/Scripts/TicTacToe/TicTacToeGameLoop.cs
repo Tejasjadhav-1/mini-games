@@ -15,7 +15,8 @@ namespace TicTacToe
     /// turn timer, series scoreboard/streaks, hover preview, win beam, and modular online sync.
     /// Completely independent of Carrom.
     /// </summary>
-    public class TicTacToeGameLoop : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class TicTacToeGameLoop : MonoBehaviour
     {
         public static TicTacToeGameLoop Instance { get; private set; }
 
@@ -46,12 +47,15 @@ namespace TicTacToe
         public bool VersusAi { get; private set; } = true;
         public bool IsOnlineMode { get; private set; }
         public bool IsConnectingOnline { get; private set; }
+        public bool IsWaitingForOpponent { get; private set; }
         public bool OnlineConnectFailed { get; private set; }
+        public string ActiveJoinCode { get; private set; } = string.Empty;
         public bool IsLocalHost => !IsOnlineMode || (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer);
         public TttMark LocalOnlineMark => IsLocalHost ? TttMark.X : TttMark.O;
         public bool CanLocalPlayerAct =>
             State == TttGameState.Playing
             && !IsConnectingOnline
+            && !IsWaitingForOpponent
             && (!IsOnlineMode
                 ? (!VersusAi || CurrentTurn == TttMark.X)
                 : CurrentTurn == LocalOnlineMark);
@@ -110,21 +114,34 @@ namespace TicTacToe
                     break;
                 case HubLaunchMode.OnlineHost:
                     BeginConnectingOnline(true);
-                    EnsureSessionService().HostSessionAsync(
+                    _ = EnsureSessionService().HostSessionAsync(
                         maxPlayers: 2,
                         onSuccess: code => StartOnlineAsHost(code),
                         onFailure: msg => SetConnectionStatus(msg, failed: true));
                     break;
                 case HubLaunchMode.OnlineJoin:
                     BeginConnectingOnline(false);
-                    EnsureSessionService().JoinSessionAsync(
+                    _ = EnsureSessionService().JoinSessionAsync(
                         joinCode,
                         onSuccess: StartOnlineAsClient,
                         onFailure: msg => SetConnectionStatus(msg, failed: true));
                     break;
                 case HubLaunchMode.None:
                 default:
-                    StartSoloMatch();
+                    // NGO EnableSceneManagement reloads the scene on clients after Relay connect —
+                    // stay in online client mode instead of falling back to Solo AI!
+                    if (NetworkManager.Singleton != null
+                        && NetworkManager.Singleton.IsListening
+                        && NetworkManager.Singleton.IsClient
+                        && !NetworkManager.Singleton.IsServer)
+                    {
+                        EnsureSessionService().EnsureNetworkCallbacksHooked();
+                        StartOnlineAsClient();
+                    }
+                    else
+                    {
+                        StartSoloMatch();
+                    }
                     break;
             }
         }
@@ -133,8 +150,15 @@ namespace TicTacToe
         {
             if (MultiplayerSessionService.Instance != null)
             {
+                MultiplayerSessionService.Instance.OpponentJoinedEvent -= HandleOpponentJoined;
                 MultiplayerSessionService.Instance.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
             }
+        }
+
+        private void HandleOpponentJoined()
+        {
+            if (!IsOnlineMode || !IsLocalHost || !IsWaitingForOpponent) return;
+            BeginOnlineHostMatch();
         }
 
         private void HandleOpponentDisconnected(string message)
@@ -142,6 +166,7 @@ namespace TicTacToe
             if (!IsOnlineMode) return;
             StopAiRoutine();
             HideGhost();
+            IsWaitingForOpponent = false;
             IsConnectingOnline = true;
             OnlineConnectFailed = true;
             StatusBanner = message;
@@ -150,13 +175,21 @@ namespace TicTacToe
 
         private MultiplayerSessionService EnsureSessionService()
         {
-            var svc = MultiplayerSessionService.Instance != null
-                ? MultiplayerSessionService.Instance
-                : GetComponent<MultiplayerSessionService>();
-            if (svc == null) svc = gameObject.AddComponent<MultiplayerSessionService>();
+            var svc = MultiplayerSessionService.GetOrCreatePersistent();
+            svc.OpponentJoinedEvent -= HandleOpponentJoined;
+            svc.OpponentJoinedEvent += HandleOpponentJoined;
             svc.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
             svc.OpponentDisconnectedEvent += HandleOpponentDisconnected;
+            svc.EnsureNetworkCallbacksHooked();
             return svc;
+        }
+
+        public void CopyJoinCode()
+        {
+            string code = !string.IsNullOrEmpty(ActiveJoinCode)
+                ? ActiveJoinCode
+                : (MultiplayerSessionService.Instance != null ? MultiplayerSessionService.Instance.JoinCode : string.Empty);
+            if (!string.IsNullOrEmpty(code)) GUIUtility.systemCopyBuffer = code;
         }
 
         public void StartSoloMatch()
@@ -164,7 +197,9 @@ namespace TicTacToe
             StopAiRoutine();
             IsOnlineMode = false;
             IsConnectingOnline = false;
+            IsWaitingForOpponent = false;
             OnlineConnectFailed = false;
+            ActiveJoinCode = string.Empty;
             VersusAi = true;
             ResetSeries();
             BeginRound(firstRound: true);
@@ -175,7 +210,9 @@ namespace TicTacToe
             StopAiRoutine();
             IsOnlineMode = false;
             IsConnectingOnline = false;
+            IsWaitingForOpponent = false;
             OnlineConnectFailed = false;
+            ActiveJoinCode = string.Empty;
             VersusAi = false;
             ResetSeries();
             BeginRound(firstRound: true);
@@ -186,6 +223,7 @@ namespace TicTacToe
             StopAiRoutine();
             IsOnlineMode = true;
             IsConnectingOnline = true;
+            IsWaitingForOpponent = false;
             OnlineConnectFailed = false;
             VersusAi = false;
             timerEnabled = true;
@@ -197,7 +235,11 @@ namespace TicTacToe
         public void SetConnectionStatus(string message, bool failed = false)
         {
             StatusBanner = message;
-            if (failed) OnlineConnectFailed = true;
+            if (failed)
+            {
+                IsWaitingForOpponent = false;
+                OnlineConnectFailed = true;
+            }
             StateDirty?.Invoke();
         }
 
@@ -207,9 +249,29 @@ namespace TicTacToe
             IsConnectingOnline = false;
             OnlineConnectFailed = false;
             VersusAi = false;
+            ActiveJoinCode = joinCode ?? string.Empty;
+            ResetSeries();
+            var svc = EnsureSessionService();
+            if (svc.HasOpponent)
+            {
+                BeginOnlineHostMatch();
+            }
+            else
+            {
+                IsWaitingForOpponent = true;
+                StatusBanner = $"ROOM CODE: {ActiveJoinCode}\nShare this code with your opponent to start!";
+                PublishNetState();
+                StateDirty?.Invoke();
+            }
+        }
+
+        private void BeginOnlineHostMatch()
+        {
+            IsWaitingForOpponent = false;
+            IsConnectingOnline = false;
+            OnlineConnectFailed = false;
             ResetSeries();
             BeginRound(firstRound: true);
-            StatusBanner = $"{CurrentTurn}'S TURN · ROOM {joinCode}";
             PublishNetState();
             StateDirty?.Invoke();
         }
@@ -218,10 +280,16 @@ namespace TicTacToe
         {
             IsOnlineMode = true;
             IsConnectingOnline = false;
+            IsWaitingForOpponent = false;
             OnlineConnectFailed = false;
             VersusAi = false;
+            if (MultiplayerSessionService.Instance != null && !string.IsNullOrEmpty(MultiplayerSessionService.Instance.JoinCode))
+            {
+                ActiveJoinCode = MultiplayerSessionService.Instance.JoinCode;
+            }
             State = TttGameState.Playing;
             StatusBanner = "Connected — syncing board...";
+            TicTacToeNetworkGame.Instance?.ForceSyncToLocalLoop();
             StateDirty?.Invoke();
         }
 
@@ -398,7 +466,7 @@ namespace TicTacToe
                     return;
                 }
 
-                if (!IsConnectingOnline && timerEnabled && IsLocalHost)
+                if (!IsConnectingOnline && !IsWaitingForOpponent && timerEnabled && IsLocalHost)
                 {
                     TimeRemaining -= Time.deltaTime;
                     int sec = Mathf.CeilToInt(TimeRemaining);
@@ -421,7 +489,7 @@ namespace TicTacToe
                     }
                     StateDirty?.Invoke();
                 }
-                else if (!IsConnectingOnline && timerEnabled && IsOnlineMode && !IsLocalHost)
+                else if (!IsConnectingOnline && !IsWaitingForOpponent && timerEnabled && IsOnlineMode && !IsLocalHost)
                 {
                     // Smooth visual countdown on clients between host snapshots
                     TimeRemaining = Mathf.Max(0f, TimeRemaining - Time.deltaTime);
@@ -661,6 +729,8 @@ namespace TicTacToe
             TttMark winner,
             int winLine,
             bool isDraw,
+            bool waitingForOpponent,
+            string joinCode,
             string boardPacked,
             string banner)
         {
@@ -681,6 +751,8 @@ namespace TicTacToe
             Winner = winner;
             WinLineIndex = winLine;
             IsDraw = isDraw;
+            IsWaitingForOpponent = waitingForOpponent;
+            if (!string.IsNullOrEmpty(joinCode)) ActiveJoinCode = joinCode;
             StatusBanner = banner;
 
             if (boardPacked != _lastBoardPacked)
@@ -764,7 +836,7 @@ namespace TicTacToe
             TicTacToeNetworkGame.Instance?.PublishState(
                 State, ruleMode, seriesFormat, CurrentTurn, timerEnabled, TimeRemaining,
                 XWins, OWins, Draws, StreakMark, StreakCount, RoundNumber,
-                Winner, WinLineIndex, IsDraw, _board.PackState(), StatusBanner);
+                Winner, WinLineIndex, IsDraw, IsWaitingForOpponent, ActiveJoinCode, _board.PackState(), StatusBanner);
         }
 
         private void UpdateTurnBanner()

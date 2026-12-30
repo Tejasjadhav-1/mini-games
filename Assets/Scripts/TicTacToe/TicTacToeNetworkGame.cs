@@ -8,7 +8,8 @@ namespace TicTacToe
     /// Host-authoritative NGO 3.3.0 bridge for modular online 2-player Tic-Tac-Toe.
     /// Completely decoupled from Carrom or any other game.
     /// </summary>
-    public class TicTacToeNetworkGame : NetworkBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class TicTacToeNetworkGame : NetworkBehaviour
     {
         public static TicTacToeNetworkGame Instance { get; private set; }
 
@@ -27,6 +28,8 @@ namespace TicTacToe
         public NetworkVariable<int> NetWinner = new NetworkVariable<int>(0);
         public NetworkVariable<int> NetWinLine = new NetworkVariable<int>(-1);
         public NetworkVariable<bool> NetIsDraw = new NetworkVariable<bool>(false);
+        public NetworkVariable<bool> NetWaitingForOpponent = new NetworkVariable<bool>(false);
+        public NetworkVariable<FixedString32Bytes> NetJoinCode = new NetworkVariable<FixedString32Bytes>(string.Empty);
         public NetworkVariable<FixedString64Bytes> NetBoardPacked = new NetworkVariable<FixedString64Bytes>("000000000||");
         public NetworkVariable<FixedString128Bytes> NetStatusBanner = new NetworkVariable<FixedString128Bytes>("X'S TURN");
 
@@ -60,11 +63,15 @@ namespace TicTacToe
                 NetWinner.OnValueChanged += (_, __) => PushToLoop();
                 NetWinLine.OnValueChanged += (_, __) => PushToLoop();
                 NetIsDraw.OnValueChanged += (_, __) => PushToLoop();
+                NetWaitingForOpponent.OnValueChanged += (_, __) => PushToLoop();
+                NetJoinCode.OnValueChanged += (_, __) => PushToLoop();
                 NetBoardPacked.OnValueChanged += (_, __) => PushToLoop();
                 NetStatusBanner.OnValueChanged += (_, __) => PushToLoop();
                 PushToLoop();
             }
         }
+
+        public void ForceSyncToLocalLoop() => PushToLoop();
 
         public void PublishState(
             TttGameState state,
@@ -82,6 +89,8 @@ namespace TicTacToe
             TttMark winner,
             int winLine,
             bool isDraw,
+            bool waitingForOpponent,
+            string joinCode,
             string boardPacked,
             string banner)
         {
@@ -101,6 +110,8 @@ namespace TicTacToe
             NetWinner.Value = (int)winner;
             NetWinLine.Value = winLine;
             NetIsDraw.Value = isDraw;
+            NetWaitingForOpponent.Value = waitingForOpponent;
+            if (!string.IsNullOrEmpty(joinCode)) NetJoinCode.Value = new FixedString32Bytes(joinCode);
             NetBoardPacked.Value = new FixedString64Bytes(boardPacked ?? "000000000||");
             NetStatusBanner.Value = new FixedString128Bytes(banner ?? string.Empty);
         }
@@ -123,6 +134,8 @@ namespace TicTacToe
                 (TttMark)NetWinner.Value,
                 NetWinLine.Value,
                 NetIsDraw.Value,
+                NetWaitingForOpponent.Value,
+                NetJoinCode.Value.ToString(),
                 NetBoardPacked.Value.ToString(),
                 NetStatusBanner.Value.ToString());
         }

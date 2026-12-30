@@ -5,7 +5,8 @@ namespace Carrom
     /// <summary>
     /// Pooled palette-tinted particle bursts for pockets, striker impacts, and win celebration.
     /// </summary>
-    public class CarromVfx : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class CarromVfx : MonoBehaviour
     {
         public static CarromVfx Instance { get; private set; }
 

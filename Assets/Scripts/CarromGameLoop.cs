@@ -28,7 +28,8 @@ namespace Carrom
     /// <summary>
     /// Single owner of run state (Title, Playing, Paused, Ended) and 3D Carrom rules.
     /// </summary>
-    public class CarromGameLoop : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class CarromGameLoop : MonoBehaviour
     {
         public static CarromGameLoop Instance { get; private set; }
 
@@ -68,9 +69,11 @@ namespace Carrom
         public bool VersusAi { get; set; } = true;
         public bool IsOnlineMode { get; private set; }
         public bool IsConnectingOnline { get; private set; }
+        public bool IsWaitingForOpponent { get; private set; }
         public bool OnlineConnectFailed { get; private set; }
+        public string ActiveJoinCode { get; private set; } = string.Empty;
         public bool IsLocalPlayerHost => !IsOnlineMode || (Unity.Netcode.NetworkManager.Singleton != null && Unity.Netcode.NetworkManager.Singleton.IsServer);
-        public bool CanLocalPlayerAct => !IsOnlineMode ? (IsPlayerTurn || !VersusAi) : (IsLocalPlayerHost ? IsPlayerTurn : !IsPlayerTurn);
+        public bool CanLocalPlayerAct => !IsWaitingForOpponent && !IsConnectingOnline && (!IsOnlineMode ? (IsPlayerTurn || !VersusAi) : (IsLocalPlayerHost ? IsPlayerTurn : !IsPlayerTurn));
 
         public int WhiteRemaining { get; private set; } = 9;
         public int BlackRemaining { get; private set; } = 9;
@@ -112,8 +115,8 @@ namespace Carrom
         private RectTransform _calloutLayer;
         private TMP_FontAsset _calloutFont;
         private int _calloutSlotCounter;
-        private int _lastNetQueenOwner;
-        private string _lastNetBanner = string.Empty;
+        private float _clientHoldBaselineUntil;
+        private readonly Dictionary<CarromPiece, Vector3> _lastPiecePositions = new Dictionary<CarromPiece, Vector3>();
         private const float BoardInnerHalf = 4.0f;
 
         private static readonly Vector3[] PocketPositions =
@@ -133,6 +136,7 @@ namespace Carrom
             }
             Instance = this;
             Time.timeScale = 1f;
+            if (GetComponent<CarromWonTrays>() == null) gameObject.AddComponent<CarromWonTrays>();
             if (strikerRing != null)
             {
                 var r = strikerRing.GetComponent<Renderer>();
@@ -144,8 +148,15 @@ namespace Carrom
         {
             if (GameHub.MultiplayerSessionService.Instance != null)
             {
+                GameHub.MultiplayerSessionService.Instance.OpponentJoinedEvent -= HandleOpponentJoined;
                 GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
             }
+        }
+
+        private void HandleOpponentJoined()
+        {
+            if (!IsOnlineMode || !IsLocalPlayerHost || !IsWaitingForOpponent) return;
+            BeginOnlineHostMatch(ActiveJoinCode);
         }
 
         private void HandleOpponentDisconnected(string message)
@@ -153,6 +164,7 @@ namespace Carrom
             if (!IsOnlineMode || State == GameState.Ended) return;
             StopAllCoroutines();
             CancelActiveDrag();
+            IsWaitingForOpponent = false;
             IsConnectingOnline = true;
             OnlineConnectFailed = true;
             StatusBanner = message;
@@ -160,12 +172,29 @@ namespace Carrom
             HudDirty?.Invoke();
         }
 
+        public void CopyJoinCode()
+        {
+            string code = !string.IsNullOrEmpty(ActiveJoinCode)
+                ? ActiveJoinCode
+                : (GameHub.MultiplayerSessionService.Instance != null ? GameHub.MultiplayerSessionService.Instance.JoinCode : string.Empty);
+            if (!string.IsNullOrEmpty(code)) GUIUtility.systemCopyBuffer = code;
+        }
+
+        private void HookSessionCallbacks()
+        {
+            var svc = GameHub.MultiplayerSessionService.GetOrCreatePersistent();
+            svc.OpponentJoinedEvent -= HandleOpponentJoined;
+            svc.OpponentJoinedEvent += HandleOpponentJoined;
+            svc.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
+            svc.OpponentDisconnectedEvent += HandleOpponentDisconnected;
+            svc.EnsureNetworkCallbacksHooked();
+        }
+
         private void Start()
         {
             if (GameHub.MultiplayerSessionService.Instance != null)
             {
-                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
-                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent += HandleOpponentDisconnected;
+                HookSessionCallbacks();
             }
             CarromCameraRig.Instance?.SetGameplayMode(false);
             if (aimLine != null) aimLine.enabled = false;
@@ -191,7 +220,18 @@ namespace Carrom
                     CarromSessionController.Instance?.JoinOnlineMatch(pendingCode);
                     break;
                 case LaunchMode.None:
-                    StartRun();
+                    // NGO EnableSceneManagement reloads the scene on clients after Relay connect —
+                    // stay in online client mode instead of falling back to Solo AI physics!
+                    var nm = Unity.Netcode.NetworkManager.Singleton;
+                    if (nm != null && nm.IsListening && nm.IsClient && !nm.IsServer)
+                    {
+                        HookSessionCallbacks();
+                        StartOnlineAsClient();
+                    }
+                    else
+                    {
+                        StartRun();
+                    }
                     break;
             }
         }
@@ -223,7 +263,7 @@ namespace Carrom
                 }
 
                 // Drive continuous powder-slide audio proportional to fastest moving piece
-                if (!IsConnectingOnline && Phase == TurnPhase.Simulating)
+                if (!IsConnectingOnline && !IsWaitingForOpponent && Phase == TurnPhase.Simulating)
                 {
                     AudioSynth.Instance?.SetSlideIntensity(GetMaxPieceSpeedNormalized());
                 }
@@ -236,6 +276,7 @@ namespace Carrom
                 if (striker != null && !striker.IsPocketed)
                 {
                     bool showReadyPulse = !IsConnectingOnline
+                        && !IsWaitingForOpponent
                         && Phase == TurnPhase.Positioning
                         && CanLocalPlayerAct
                         && _dragMode == DragMode.None
@@ -271,21 +312,65 @@ namespace Carrom
             }
         }
 
+        private void LateUpdate()
+        {
+            // Keep remote client striker locked to local prediction while dragging/aiming
+            // so incoming stale NetworkTransform echoes never cause rubber-band jitter!
+            if (IsOnlineMode && !IsLocalPlayerHost && !IsConnectingOnline && !IsWaitingForOpponent
+                && State == GameState.Playing && striker != null && !striker.IsPocketed
+                && (Phase == TurnPhase.Positioning || Phase == TurnPhase.Aiming) && !IsPlayerTurn)
+            {
+                bool holdPrediction = _dragMode == DragMode.SlideStriker
+                    || _dragMode == DragMode.AimShot
+                    || Time.unscaledTime < _clientHoldBaselineUntil;
+                if (holdPrediction)
+                {
+                    striker.transform.position = new Vector3(_baselineX, 0.035f, aiBaselineZ);
+                    if (_dragMode == DragMode.AimShot) UpdateAimVisual();
+                }
+            }
+        }
+
         private float GetMaxPieceSpeedNormalized()
         {
+            bool remoteClient = IsOnlineMode && !IsLocalPlayerHost;
             float maxSq = 0f;
-            if (striker != null && !striker.IsPocketed && striker.Rb != null && !striker.Rb.isKinematic)
+            float dt = Mathf.Max(Time.deltaTime, 0.001f);
+
+            if (striker != null && !striker.IsPocketed)
             {
-                Vector3 v = striker.Rb.linearVelocity; v.y = 0f;
-                if (v.sqrMagnitude > maxSq) maxSq = v.sqrMagnitude;
+                float sq = SamplePieceSpeedSq(striker, remoteClient, dt);
+                if (sq > maxSq) maxSq = sq;
             }
             foreach (var c in coins)
             {
-                if (c == null || c.IsPocketed || c.Rb == null || c.Rb.isKinematic) continue;
-                Vector3 v = c.Rb.linearVelocity; v.y = 0f;
-                if (v.sqrMagnitude > maxSq) maxSq = v.sqrMagnitude;
+                if (c == null || c.IsPocketed) continue;
+                float sq = SamplePieceSpeedSq(c, remoteClient, dt);
+                if (sq > maxSq) maxSq = sq;
             }
             return Mathf.Clamp01(Mathf.Sqrt(maxSq) / 10f);
+        }
+
+        private float SamplePieceSpeedSq(CarromPiece piece, bool remoteClient, float dt)
+        {
+            if (remoteClient)
+            {
+                Vector3 pos = piece.transform.position;
+                float sq = 0f;
+                if (_lastPiecePositions.TryGetValue(piece, out Vector3 prev))
+                {
+                    Vector3 d = pos - prev;
+                    d.y = 0f;
+                    sq = d.sqrMagnitude / (dt * dt);
+                }
+                _lastPiecePositions[piece] = pos;
+                return sq;
+            }
+
+            if (piece.Rb == null || piece.Rb.isKinematic) return 0f;
+            Vector3 v = piece.Rb.linearVelocity;
+            v.y = 0f;
+            return v.sqrMagnitude;
         }
 
         public void TriggerHitstop(float duration = 0.032f)
@@ -341,14 +426,14 @@ namespace Carrom
         private void EnsureCalloutLayer()
         {
             if (_calloutLayer != null) return;
-            var shell = FindFirstObjectByType<CarromShellUI>();
+            var shell = FindAnyObjectByType<CarromShellUI>();
             Canvas canvas = null;
             if (shell != null)
             {
                 if (shell.hudPanel != null) canvas = shell.hudPanel.GetComponentInParent<Canvas>(true);
                 if (canvas == null) canvas = shell.GetComponentInParent<Canvas>(true);
             }
-            if (canvas == null) canvas = FindFirstObjectByType<Canvas>();
+            if (canvas == null) canvas = FindAnyObjectByType<Canvas>();
             if (canvas == null) return;
 
             var existingTmp = canvas.GetComponentInChildren<TextMeshProUGUI>(true);
@@ -397,19 +482,16 @@ namespace Carrom
 
         public void BeginConnectingOnline(bool isHost)
         {
-            if (GameHub.MultiplayerSessionService.Instance != null)
-            {
-                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent -= HandleOpponentDisconnected;
-                GameHub.MultiplayerSessionService.Instance.OpponentDisconnectedEvent += HandleOpponentDisconnected;
-            }
+            HookSessionCallbacks();
             IsOnlineMode = true;
             IsConnectingOnline = true;
+            IsWaitingForOpponent = false;
             OnlineConnectFailed = false;
             VersusAi = false;
             Phase = TurnPhase.Simulating;
             ApplyPiecesRemoteMode(!isHost);
             SetState(GameState.Playing);
-            CarromCameraRig.Instance?.SetGameplayMode(true, !isHost);
+            CarromCameraRig.Instance?.SetGameplayMode(false);
             StatusBanner = isHost ? "Creating online room..." : "Joining online room...";
             HudDirty?.Invoke();
         }
@@ -417,7 +499,11 @@ namespace Carrom
         public void SetConnectionStatus(string message, bool failed = false)
         {
             StatusBanner = message;
-            if (failed) OnlineConnectFailed = true;
+            if (failed)
+            {
+                IsWaitingForOpponent = false;
+                OnlineConnectFailed = true;
+            }
             HudDirty?.Invoke();
         }
 
@@ -433,11 +519,37 @@ namespace Carrom
 
         public void StartOnlineAsHost(string joinCode)
         {
+            IsOnlineMode = true;
+            IsConnectingOnline = false;
+            OnlineConnectFailed = false;
+            VersusAi = false;
+            ActiveJoinCode = joinCode ?? string.Empty;
+            HookSessionCallbacks();
+            var svc = GameHub.MultiplayerSessionService.GetOrCreatePersistent();
+            if (svc.HasOpponent)
+            {
+                BeginOnlineHostMatch(ActiveJoinCode);
+            }
+            else
+            {
+                IsWaitingForOpponent = true;
+                Phase = TurnPhase.Simulating;
+                SetState(GameState.Playing);
+                CarromCameraRig.Instance?.SetGameplayMode(false);
+                StatusBanner = $"ROOM CODE: {ActiveJoinCode}\nShare this code with your opponent to start!";
+                PublishNetState();
+                HudDirty?.Invoke();
+            }
+        }
+
+        private void BeginOnlineHostMatch(string joinCode)
+        {
+            IsWaitingForOpponent = false;
             BeginMatch(
                 onlineMode: true,
                 versusAi: false,
-                whiteBanner: $"ROOM {joinCode} — WHITE STARTS FIRST (HOST)",
-                blackBanner: $"ROOM {joinCode} — BLACK STARTS FIRST");
+                whiteBanner: "YOUR TURN — SLIDE OR SHOOT",
+                blackBanner: "OPPONENT'S TURN");
         }
 
         private void BeginMatch(bool onlineMode, bool versusAi, string whiteBanner, string blackBanner)
@@ -445,6 +557,7 @@ namespace Carrom
             StopAllCoroutines();
             IsOnlineMode = onlineMode;
             IsConnectingOnline = false;
+            IsWaitingForOpponent = false;
             OnlineConnectFailed = false;
             VersusAi = versusAi;
             AudioSynth.Instance?.PlayUiClick();
@@ -474,12 +587,20 @@ namespace Carrom
         {
             IsOnlineMode = true;
             IsConnectingOnline = false;
+            IsWaitingForOpponent = false;
             OnlineConnectFailed = false;
             VersusAi = false;
+            _lastPiecePositions.Clear();
+            HookSessionCallbacks();
+            if (GameHub.MultiplayerSessionService.Instance != null && !string.IsNullOrEmpty(GameHub.MultiplayerSessionService.Instance.JoinCode))
+            {
+                ActiveJoinCode = GameHub.MultiplayerSessionService.Instance.JoinCode;
+            }
             ApplyPiecesRemoteMode(true);
             AudioSynth.Instance?.PlayUiClick();
             SetState(GameState.Playing);
             CarromCameraRig.Instance?.SetGameplayMode(true, true);
+            CarromNetworkGame.Instance?.ForceSyncToLocalLoop();
             HudDirty?.Invoke();
         }
 
@@ -494,11 +615,10 @@ namespace Carrom
 
         public void ApplyNetworkState(
             GameState netState, TurnPhase netPhase, bool isHostTurn,
-            int whiteRem, int blackRem, int queenOwner, bool hostWon, string banner)
+            int whiteRem, int blackRem, int queenOwner, bool hostWon, bool waitingForOpponent, string joinCode, string banner)
         {
             if (IsLocalPlayerHost) return;
             bool stateChanged = State != netState;
-            int prevQueen = QueenOwner;
             State = netState;
             Phase = netPhase;
             IsPlayerTurn = isHostTurn;
@@ -506,15 +626,13 @@ namespace Carrom
             BlackRemaining = blackRem;
             QueenOwner = queenOwner;
             PlayerWon = !hostWon; // Client is Black
+            IsWaitingForOpponent = waitingForOpponent;
+            if (!string.IsNullOrEmpty(joinCode)) ActiveJoinCode = joinCode;
             StatusBanner = banner;
-            if (!string.IsNullOrEmpty(banner) && banner != _lastNetBanner)
+            if (Phase == TurnPhase.Simulating || IsPlayerTurn)
             {
-                if (banner.Contains("FOUL")) ShowCallout("FOUL!", new Color(1.0f, 0.36f, 0.28f));
-                else if (queenOwner == -1 && prevQueen != -1) ShowCallout("COVER QUEEN!", new Color(1.0f, 0.56f, 0.32f));
-                else if (queenOwner > 0 && prevQueen != queenOwner) ShowCallout("QUEEN COVERED!", new Color(1.0f, 0.85f, 0.28f));
-                _lastNetBanner = banner;
+                _clientHoldBaselineUntil = 0f;
             }
-            _lastNetQueenOwner = queenOwner;
             if (stateChanged) StateChanged?.Invoke(State);
             HudDirty?.Invoke();
         }
@@ -524,7 +642,7 @@ namespace Carrom
             if (!IsOnlineMode || !IsLocalPlayerHost) return;
             CarromNetworkGame.Instance?.PublishHostState(
                 State, Phase, IsPlayerTurn,
-                WhiteRemaining, BlackRemaining, QueenOwner, PlayerWon, StatusBanner);
+                WhiteRemaining, BlackRemaining, QueenOwner, PlayerWon, IsWaitingForOpponent, ActiveJoinCode, StatusBanner);
         }
 
         public void Pause()
@@ -588,11 +706,15 @@ namespace Carrom
             float targetX = Mathf.Lerp(-baselineLimitX, baselineLimitX, n);
             if (IsOnlineMode && !IsLocalPlayerHost)
             {
+                _baselineX = ResolveValidBaselineX(targetX);
+                _clientHoldBaselineUntil = Time.unscaledTime + 0.30f;
+                if (striker != null) striker.transform.position = new Vector3(_baselineX, 0.035f, aiBaselineZ);
                 if (Time.unscaledTime - _lastBaselineRpcTime >= 0.025f)
                 {
                     _lastBaselineRpcTime = Time.unscaledTime;
-                    CarromNetworkGame.Instance?.SubmitBaselineRpc(targetX);
+                    CarromNetworkGame.Instance?.SubmitBaselineRpc(_baselineX);
                 }
+                HudDirty?.Invoke();
                 return;
             }
             _baselineX = ResolveValidBaselineX(targetX);
@@ -614,11 +736,20 @@ namespace Carrom
             float clampedX = Mathf.Clamp(worldX, -baselineLimitX, baselineLimitX);
             if (IsOnlineMode && !IsLocalPlayerHost)
             {
-                if (forceNetworkSync || Time.unscaledTime - _lastBaselineRpcTime >= 0.025f)
+                _baselineX = ResolveValidBaselineX(clampedX);
+                _clientHoldBaselineUntil = Time.unscaledTime + 0.35f;
+                if (striker != null) striker.transform.position = new Vector3(_baselineX, 0.035f, aiBaselineZ);
+                if (forceNetworkSync)
                 {
                     _lastBaselineRpcTime = Time.unscaledTime;
-                    CarromNetworkGame.Instance?.SubmitBaselineRpc(clampedX);
+                    CarromNetworkGame.Instance?.SubmitBaselineReliableRpc(_baselineX);
                 }
+                else if (Time.unscaledTime - _lastBaselineRpcTime >= 0.025f)
+                {
+                    _lastBaselineRpcTime = Time.unscaledTime;
+                    CarromNetworkGame.Instance?.SubmitBaselineRpc(_baselineX);
+                }
+                HudDirty?.Invoke();
                 return;
             }
             _baselineX = ResolveValidBaselineX(clampedX);
@@ -683,10 +814,13 @@ namespace Carrom
                     float nextX = Mathf.Clamp(_baselineX + move * dirSign * 3.2f * Time.deltaTime, -baselineLimitX, baselineLimitX);
                     if (IsOnlineMode && !IsLocalPlayerHost)
                     {
+                        _baselineX = ResolveValidBaselineX(nextX);
+                        _clientHoldBaselineUntil = Time.unscaledTime + 0.30f;
+                        if (striker != null) striker.transform.position = new Vector3(_baselineX, 0.035f, aiBaselineZ);
                         if (Time.unscaledTime - _lastBaselineRpcTime >= 0.025f)
                         {
                             _lastBaselineRpcTime = Time.unscaledTime;
-                            CarromNetworkGame.Instance?.SubmitBaselineRpc(nextX);
+                            CarromNetworkGame.Instance?.SubmitBaselineRpc(_baselineX);
                         }
                     }
                     else
@@ -804,9 +938,12 @@ namespace Carrom
                         float clampedPower = Mathf.Max(0.18f, power);
                         if (IsOnlineMode && !IsLocalPlayerHost)
                         {
+                            _clientHoldBaselineUntil = 0f;
                             Phase = TurnPhase.Simulating;
+                            striker.RestoreScale();
+                            AudioSynth.Instance?.PlayWoodClack(0.45f + clampedPower * 0.4f);
                             HudDirty?.Invoke();
-                            CarromNetworkGame.Instance?.SubmitShotRpc(pull.normalized, clampedPower);
+                            CarromNetworkGame.Instance?.SubmitShotRpc(_baselineX, pull.normalized, clampedPower);
                         }
                         else
                         {
@@ -1321,23 +1458,24 @@ namespace Carrom
             if (strikerFoul)
             {
                 ReturnPieceToCenter(ownType);
-                ShowCallout("FOUL!", new Color(1.0f, 0.36f, 0.28f));
+                EmitTurnCallout("FOUL!", new Color(1.0f, 0.36f, 0.28f), 1);
             }
             else if (queenCoveredNow)
             {
-                ShowCallout("QUEEN COVERED!", new Color(1.0f, 0.85f, 0.28f));
+                EmitTurnCallout("QUEEN COVERED!", new Color(1.0f, 0.85f, 0.28f), 2);
             }
             else if (QueenOwner == -1 && queenPocketedNow)
             {
-                ShowCallout("COVER QUEEN!", new Color(1.0f, 0.56f, 0.32f));
+                EmitTurnCallout("COVER QUEEN!", new Color(1.0f, 0.56f, 0.32f), 3);
             }
             else if (ownPocketedCount >= 2)
             {
-                ShowCallout(ownPocketedCount == 2 ? "DOUBLE!" : $"{ownPocketedCount}x COMBO!", new Color(1.0f, 0.88f, 0.35f));
+                string txt = ownPocketedCount == 2 ? "DOUBLE!" : $"{ownPocketedCount}x COMBO!";
+                EmitTurnCallout(txt, new Color(1.0f, 0.88f, 0.35f), 4);
             }
             else if (ownPocketedCount == 1)
             {
-                ShowCallout("NICE SHOT!", new Color(0.98f, 0.96f, 0.88f));
+                EmitTurnCallout("NICE SHOT!", new Color(0.98f, 0.96f, 0.88f), 0);
             }
 
             RecountPieces();
@@ -1365,17 +1503,23 @@ namespace Carrom
 
             if (strikerFoul)
             {
-                StatusBanner = nextPlayerTurn ? "FOUL! WHITE'S TURN" : (VersusAi ? "FOUL! AI'S TURN" : "FOUL! BLACK'S TURN");
+                StatusBanner = IsOnlineMode
+                    ? "FOUL!"
+                    : (nextPlayerTurn ? "FOUL! WHITE'S TURN" : (VersusAi ? "FOUL! AI'S TURN" : "FOUL! BLACK'S TURN"));
             }
             else if (QueenOwner == -1)
             {
-                StatusBanner = nextPlayerTurn ? "COVER THE QUEEN!" : (VersusAi ? "AI COVERING QUEEN..." : "BLACK: COVER THE QUEEN!");
+                StatusBanner = IsOnlineMode
+                    ? "COVER THE QUEEN!"
+                    : (nextPlayerTurn ? "COVER THE QUEEN!" : (VersusAi ? "AI COVERING QUEEN..." : "BLACK: COVER THE QUEEN!"));
             }
             else
             {
-                StatusBanner = nextPlayerTurn
-                    ? (VersusAi ? "YOUR TURN — DRAG BACK TO SHOOT" : "WHITE'S TURN — SLIDE OR SHOOT")
-                    : (VersusAi ? "AI THINKING..." : "BLACK'S TURN — SLIDE OR SHOOT");
+                StatusBanner = IsOnlineMode
+                    ? (nextPlayerTurn ? "HOST'S TURN" : "OPPONENT'S TURN")
+                    : (nextPlayerTurn
+                        ? (VersusAi ? "YOUR TURN — DRAG BACK TO SHOOT" : "WHITE'S TURN — SLIDE OR SHOOT")
+                        : (VersusAi ? "AI THINKING..." : "BLACK'S TURN — SLIDE OR SHOOT"));
             }
 
             if (!nextPlayerTurn && VersusAi && !IsOnlineMode)
@@ -1390,6 +1534,15 @@ namespace Carrom
                 Phase = TurnPhase.Positioning;
                 PublishNetState();
                 HudDirty?.Invoke();
+            }
+        }
+
+        private void EmitTurnCallout(string text, Color color, int colorKind)
+        {
+            ShowCallout(text, color);
+            if (IsOnlineMode && IsLocalPlayerHost)
+            {
+                CarromNetworkGame.Instance?.NotifyCalloutRpc(text, colorKind);
             }
         }
 

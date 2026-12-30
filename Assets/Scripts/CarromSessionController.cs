@@ -12,7 +12,8 @@ namespace Carrom
     /// Manages online 2-player sessions via Unity Multiplayer Services (WithRelayNetwork)
     /// and coordinates with NGO's NetworkManager.
     /// </summary>
-    public class CarromSessionController : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class CarromSessionController : MonoBehaviour
     {
         public static CarromSessionController Instance { get; private set; }
 
@@ -36,10 +37,7 @@ namespace Carrom
 
         private GameHub.MultiplayerSessionService EnsureService()
         {
-            if (GameHub.MultiplayerSessionService.Instance != null) return GameHub.MultiplayerSessionService.Instance;
-            var svc = GetComponent<GameHub.MultiplayerSessionService>();
-            if (svc == null) svc = gameObject.AddComponent<GameHub.MultiplayerSessionService>();
-            return svc;
+            return GameHub.MultiplayerSessionService.GetOrCreatePersistent();
         }
 
         public async void HostOnlineMatch()

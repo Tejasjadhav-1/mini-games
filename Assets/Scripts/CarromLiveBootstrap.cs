@@ -13,7 +13,8 @@ namespace Carrom
     /// Live Floor bootstrap: anonymous player identity, Cloud Save progress, and Remote Config kill switch.
     /// Degrades gracefully if offline or unprovisioned.
     /// </summary>
-    public class CarromLiveBootstrap : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class CarromLiveBootstrap : MonoBehaviour
     {
         public static CarromLiveBootstrap Instance { get; private set; }
 

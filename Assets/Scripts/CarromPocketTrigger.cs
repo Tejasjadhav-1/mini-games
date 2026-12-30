@@ -52,7 +52,18 @@ namespace Carrom
 
             if (dist <= centerSureDropRadius || (dist <= captureRadius && speed <= maxSpeed))
             {
-                CarromGameLoop.Instance?.NotifyPiecePocketed(piece, pocketPos);
+                if (piece.usePhysicalPocketDrop)
+                {
+                    piece.BeginPhysicalPocketDrop(pocketPos);
+                }
+                else if (CarromGameLoop.Instance != null)
+                {
+                    CarromGameLoop.Instance.NotifyPiecePocketed(piece, pocketPos);
+                }
+                else
+                {
+                    piece.Pocket(pocketPos);
+                }
                 return;
             }
 

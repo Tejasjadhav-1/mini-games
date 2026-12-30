@@ -13,10 +13,16 @@ namespace Carrom
     }
 
     [RequireComponent(typeof(Rigidbody))]
-    public class CarromPiece : MonoBehaviour
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public partial class CarromPiece : MonoBehaviour
     {
         public PieceType pieceType;
         public bool IsPocketed { get; private set; }
+        public bool IsFallingIntoPocket { get; private set; }
+
+        [Header("Pocket Drop Mode")]
+        [Tooltip("When true, pocketed pieces drop with real gravity and unlocked Y/tilt constraints instead of shrinking away.")]
+        public bool usePhysicalPocketDrop;
 
         [Header("Sliding Friction (Coulomb)")]
         [Tooltip("Constant deceleration in m/s² simulating carrom powder friction.")]
@@ -29,9 +35,25 @@ namespace Carrom
         public Rigidbody Rb { get; private set; }
         public Vector3 BaseScale => _baseScale == Vector3.zero ? transform.localScale : _baseScale;
         private Collider _collider;
+        private Collider[] _floorColliders;
         private Vector3 _baseScale;
         private Coroutine _sinkRoutine;
         private int _sinkVersion;
+
+        public void SetFloorColliders(Collider[] floors)
+        {
+            _floorColliders = floors;
+        }
+
+        private void SetFloorCollisionIgnored(bool ignored)
+        {
+            if (_collider == null) _collider = GetComponent<Collider>();
+            if (_collider == null || _floorColliders == null) return;
+            foreach (var floor in _floorColliders)
+            {
+                if (floor != null) Physics.IgnoreCollision(_collider, floor, ignored);
+            }
+        }
 
         public void RestoreScale()
         {
@@ -50,7 +72,7 @@ namespace Carrom
 
         private void FixedUpdate()
         {
-            if (IsPocketed || Rb == null || Rb.isKinematic) return;
+            if (IsPocketed || IsFallingIntoPocket || Rb == null || Rb.isKinematic) return;
 
             Vector3 v = Rb.linearVelocity;
             v.y = 0f;
@@ -91,8 +113,11 @@ namespace Carrom
             if (_collider != null) _collider.enabled = !isGhost && !IsPocketed;
             if (isGhost && Rb != null)
             {
-                Rb.linearVelocity = Vector3.zero;
-                Rb.angularVelocity = Vector3.zero;
+                if (!Rb.isKinematic)
+                {
+                    Rb.linearVelocity = Vector3.zero;
+                    Rb.angularVelocity = Vector3.zero;
+                }
                 Rb.isKinematic = true;
             }
         }
@@ -101,12 +126,20 @@ namespace Carrom
         {
             if (Rb == null) Rb = GetComponent<Rigidbody>();
             if (Rb == null) return;
-            Rb.isKinematic = isRemote;
-            Rb.interpolation = isRemote ? RigidbodyInterpolation.None : RigidbodyInterpolation.Interpolate;
             if (isRemote)
             {
-                Rb.linearVelocity = Vector3.zero;
-                Rb.angularVelocity = Vector3.zero;
+                if (!Rb.isKinematic)
+                {
+                    Rb.linearVelocity = Vector3.zero;
+                    Rb.angularVelocity = Vector3.zero;
+                }
+                Rb.isKinematic = true;
+                Rb.interpolation = RigidbodyInterpolation.None;
+            }
+            else
+            {
+                Rb.isKinematic = false;
+                Rb.interpolation = RigidbodyInterpolation.Interpolate;
             }
         }
 
@@ -121,16 +154,20 @@ namespace Carrom
             }
             StopAllCoroutines();
             IsPocketed = false;
+            IsFallingIntoPocket = false;
             transform.position = position;
             transform.rotation = Quaternion.identity;
             transform.localScale = _baseScale == Vector3.zero ? transform.localScale : _baseScale;
             if (Rb != null)
             {
+                Rb.useGravity = false;
+                Rb.constraints = RigidbodyConstraints.FreezePositionY | RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
                 Rb.position = position;
                 Rb.rotation = Quaternion.identity;
             }
             if (_collider == null) _collider = GetComponent<Collider>();
             if (_collider != null) _collider.enabled = true;
+            SetFloorCollisionIgnored(usePhysicalPocketDrop);
             bool isRemoteClient = NetworkManager.Singleton != null && NetworkManager.Singleton.IsClient && !NetworkManager.Singleton.IsServer;
             SetRemoteVisualMode(isRemoteClient);
             if (!isRemoteClient && Rb != null)
@@ -155,8 +192,11 @@ namespace Carrom
             if (_collider != null) _collider.enabled = false;
             if (Rb != null)
             {
-                Rb.linearVelocity = Vector3.zero;
-                Rb.angularVelocity = Vector3.zero;
+                if (!Rb.isKinematic)
+                {
+                    Rb.linearVelocity = Vector3.zero;
+                    Rb.angularVelocity = Vector3.zero;
+                }
                 Rb.isKinematic = true;
             }
 
@@ -188,6 +228,51 @@ namespace Carrom
             }
         }
 
+        public void BeginPhysicalPocketDrop(Vector3 pocketCenter)
+        {
+            if (IsPocketed) return;
+            IsPocketed = true;
+            IsFallingIntoPocket = true;
+            _sinkVersion++;
+            if (_sinkRoutine != null)
+            {
+                StopCoroutine(_sinkRoutine);
+                _sinkRoutine = null;
+            }
+
+            if (_collider == null) _collider = GetComponent<Collider>();
+            if (_collider != null) _collider.enabled = true;
+            SetFloorCollisionIgnored(true);
+
+            if (Rb != null)
+            {
+                Rb.isKinematic = false;
+                Rb.constraints = RigidbodyConstraints.None; // Remove Y, RotX, RotZ locks for real falling & tumbling!
+                Rb.useGravity = true;
+
+                Vector3 toCenter = new Vector3(pocketCenter.x - transform.position.x, 0f, pocketCenter.z - transform.position.z);
+                float dist = toCenter.magnitude;
+                Vector3 dir = dist > 0.001f ? (toCenter / dist) : Vector3.zero;
+
+                // Keep most horizontal momentum (dampened slightly by the pocket rim), add downward tip
+                Vector3 vel = Rb.linearVelocity * 0.45f + dir * 1.15f + Vector3.down * 0.65f;
+                Rb.linearVelocity = vel;
+
+                Vector3 tipAxis = dist > 0.001f ? Vector3.Cross(Vector3.up, dir) : Random.onUnitSphere;
+                Rb.AddTorque(tipAxis * 9.5f + Random.insideUnitSphere * 2.2f, ForceMode.VelocityChange);
+            }
+
+            Color fxColor = pieceType switch
+            {
+                PieceType.White => Palette.CoinWhite,
+                PieceType.Black => Palette.CoinBlack,
+                PieceType.Queen => Palette.QueenRed,
+                _ => Palette.StrikerGold
+            };
+            CarromVfx.Instance?.EmitPocketBurst(pocketCenter, fxColor);
+            AudioSynth.Instance?.PlayPocketDrop();
+        }
+
         private IEnumerator SinkRoutine(Vector3 pocketCenter, int version)
         {
             Vector3 startPos = transform.position;
@@ -208,6 +293,7 @@ namespace Carrom
         }
 
         private static float _lastNetClackTime;
+        private static float _lastNetImpactTime;
 
         private void OnCollisionEnter(Collision collision)
         {
@@ -223,8 +309,8 @@ namespace Carrom
 
             float intensity = Mathf.Clamp01(speed / 12f);
             AudioSynth.Instance?.PlayWoodClack(intensity);
-            if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.IsListening
-                && Time.unscaledTime - _lastNetClackTime >= 0.045f)
+            bool isNetServer = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.IsListening;
+            if (isNetServer && Time.unscaledTime - _lastNetClackTime >= 0.045f)
             {
                 _lastNetClackTime = Time.unscaledTime;
                 CarromNetworkGame.Instance?.NotifyClackRpc(intensity);
@@ -235,6 +321,11 @@ namespace Carrom
                 Vector3 pt = collision.GetContact(0).point;
                 CarromVfx.Instance?.EmitImpactSparks(pt, Palette.StrikerGold);
                 CarromCameraRig.Instance?.TriggerImpactShake(intensity * 0.35f);
+                if (isNetServer && Time.unscaledTime - _lastNetImpactTime >= 0.08f)
+                {
+                    _lastNetImpactTime = Time.unscaledTime;
+                    CarromNetworkGame.Instance?.NotifyImpactEffectsRpc(pt, intensity);
+                }
                 if (speed > 7.5f)
                 {
                     CarromGameLoop.Instance?.TriggerHitstop(0.032f);

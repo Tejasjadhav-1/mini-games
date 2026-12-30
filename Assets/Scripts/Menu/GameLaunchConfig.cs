@@ -12,7 +12,8 @@ namespace Carrom
     /// <summary>
     /// Passes the user's Main Menu selection (game + mode + room code) into the target game scene.
     /// </summary>
-    public static class GameLaunchConfig
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+    public static partial class GameLaunchConfig
     {
         public static LaunchMode PendingMode { get; private set; } = LaunchMode.None;
         public static string PendingJoinCode { get; private set; } = string.Empty;
