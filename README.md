@@ -1,5 +1,7 @@
 # Mini Games — Unity 3D Multiplayer Tabletop Hub
 
+**[▶ Play in Browser on itch.io](https://mrbluered.itch.io/mini-games)**
+
 A modular **Unity 6 (`6000.7.0f1`, URP 3D)** tabletop mini-games hub featuring **Carrom** and **Tic-Tac-Toe** with **Solo vs AI**, **2-Player Local**, and **Online Multiplayer** via **Unity Relay + Netcode for GameObjects** — wrapped in a custom hand-crafted carved-wood UI.
 
 ---
