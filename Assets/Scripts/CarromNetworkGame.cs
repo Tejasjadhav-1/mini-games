@@ -147,11 +147,14 @@ namespace Carrom
         }
 
         [Rpc(SendTo.NotServer, Delivery = RpcDelivery.Unreliable)]
-        public void NotifyClackRpc(float intensity)
+        public void NotifyClackRpc(float intensity, bool isPieceHit = false)
         {
             if (Time.unscaledTime - _lastClackRpcTime < 0.045f) return;
             _lastClackRpcTime = Time.unscaledTime;
-            AudioSynth.Instance?.PlayWoodClack(intensity);
+            if (isPieceHit)
+                AudioSynth.Instance?.PlayPieceHit(intensity);
+            else
+                AudioSynth.Instance?.PlayWoodClack(intensity);
         }
 
         [Rpc(SendTo.NotServer, Delivery = RpcDelivery.Unreliable)]

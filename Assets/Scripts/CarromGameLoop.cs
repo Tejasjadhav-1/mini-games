@@ -782,7 +782,6 @@ namespace Carrom
             striker.SetPlacementGhostMode(false);
             striker.Rb.isKinematic = false;
             striker.Rb.AddForce(direction * impulse, ForceMode.Impulse);
-            AudioSynth.Instance?.PlayWoodClack(0.45f + power01 * 0.4f);
 
             _dragMode = DragMode.None;
             CurrentAimPower01 = 0f;
@@ -941,7 +940,6 @@ namespace Carrom
                             _clientHoldBaselineUntil = 0f;
                             Phase = TurnPhase.Simulating;
                             striker.RestoreScale();
-                            AudioSynth.Instance?.PlayWoodClack(0.45f + clampedPower * 0.4f);
                             HudDirty?.Invoke();
                             CarromNetworkGame.Instance?.SubmitShotRpc(_baselineX, pull.normalized, clampedPower);
                         }

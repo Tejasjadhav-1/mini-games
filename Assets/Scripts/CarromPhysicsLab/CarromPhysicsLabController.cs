@@ -751,7 +751,6 @@ namespace Carrom.PhysicsLab
             striker.Rb.isKinematic = false;
             striker.Rb.mass = _strikerMass;
             striker.Rb.AddForce(dir * impulse, ForceMode.Impulse);
-            AudioSynth.Instance?.PlayWoodClack(0.45f + power01 * 0.4f);
         }
 
         private bool TryGetBoardPoint(Vector2 screenPos, out Vector3 worldPt)

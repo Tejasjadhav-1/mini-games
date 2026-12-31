@@ -13,7 +13,13 @@ namespace Carrom
         [Range(0f, 1f)] public float musicVolume = 0.65f;
         [Range(0f, 1f)] public float sfxVolume = 0.85f;
 
+        [Header("Custom Clips")]
+        [Tooltip("Real hit sound played when carrom pieces collide with each other.")]
+        public AudioClip pieceHitClip;
+
         private AudioSource _sfxSource;
+        private AudioSource[] _hitPool;
+        private int _hitPoolIndex;
         private AudioSource _ambientSource;
         private AudioSource _slideSource;
 
@@ -26,6 +32,8 @@ namespace Carrom
 
         private bool _isDucked;
         private float _lastClackTime;
+        private float _lastPieceHitTime;
+        private float _lastPieceHitIntensity;
         private float _currentSlideIntensity;
 
         private void Awake()
@@ -40,6 +48,16 @@ namespace Carrom
             _sfxSource = gameObject.AddComponent<AudioSource>();
             _sfxSource.playOnAwake = false;
             _sfxSource.spatialBlend = 0f;
+
+            _hitPool = new AudioSource[4];
+            for (int i = 0; i < _hitPool.Length; i++)
+            {
+                var hs = gameObject.AddComponent<AudioSource>();
+                hs.playOnAwake = false;
+                hs.loop = false;
+                hs.spatialBlend = 0f;
+                _hitPool[i] = hs;
+            }
 
             _ambientSource = gameObject.AddComponent<AudioSource>();
             _ambientSource.playOnAwake = false;
@@ -91,6 +109,14 @@ namespace Carrom
             {
                 _sfxSource.volume = sfxVolume;
             }
+            if (_hitPool != null)
+            {
+                for (int i = 0; i < _hitPool.Length; i++)
+                {
+                    if (_hitPool[i] != null && _hitPool[i].isPlaying && sfxVolume <= 0.001f)
+                        _hitPool[i].volume = 0f;
+                }
+            }
             if (_slideSource != null && _isDucked)
             {
                 _slideSource.volume = 0f;
@@ -121,6 +147,42 @@ namespace Carrom
             _lastClackTime = Time.unscaledTime;
             _sfxSource.pitch = Random.Range(0.92f, 1.08f);
             _sfxSource.PlayOneShot(_woodClackClip, Mathf.Clamp01(intensity) * sfxVolume);
+        }
+
+        public void PlayPieceHit(float intensity = 0.7f)
+        {
+            float n = Mathf.Clamp01(intensity);
+            if (n < 0.03f) return;
+
+            float dt = Time.unscaledTime - _lastPieceHitTime;
+            // Allow stronger impacts to cut through cooldown so big hits aren't swallowed by tiny grazes
+            if (dt < 0.028f && n <= _lastPieceHitIntensity + 0.12f) return;
+            _lastPieceHitTime = Time.unscaledTime;
+            _lastPieceHitIntensity = n;
+
+            AudioClip clip = pieceHitClip != null ? pieceHitClip : _woodClackClip;
+            if (clip == null) return;
+
+            // Perceptual dynamic range: whisper-soft taps to full crisp cracks
+            float vol = Mathf.Clamp01(0.05f + Mathf.Pow(n, 1.55f) * 0.95f) * sfxVolume;
+            // Pitch tracks impact force (warmer/lower on soft taps, sharper/higher on hard smashes)
+            float pitch = Mathf.Lerp(0.80f, 1.24f, n) * Random.Range(0.97f, 1.03f);
+
+            if (_hitPool != null && _hitPool.Length > 0)
+            {
+                AudioSource src = _hitPool[_hitPoolIndex];
+                _hitPoolIndex = (_hitPoolIndex + 1) % _hitPool.Length;
+                src.Stop();
+                src.clip = clip;
+                src.pitch = pitch;
+                src.volume = vol;
+                src.Play();
+            }
+            else if (_sfxSource != null)
+            {
+                _sfxSource.pitch = pitch;
+                _sfxSource.PlayOneShot(clip, vol);
+            }
         }
 
         public void PlayPocketDrop()

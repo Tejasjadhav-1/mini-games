@@ -293,6 +293,7 @@ namespace Carrom
         }
 
         private static float _lastNetClackTime;
+        private static float _lastNetClackIntensity;
         private static float _lastNetImpactTime;
 
         private void OnCollisionEnter(Collision collision)
@@ -303,17 +304,25 @@ namespace Carrom
             if (collision.contactCount > 0)
             {
                 Vector3 normal = collision.GetContact(0).normal;
+                // Ignore flat board-surface / floor contact (only sideways hits against pieces/rails should clack)
+                if (Mathf.Abs(normal.y) > 0.7f) return;
                 speed = Mathf.Abs(Vector3.Dot(collision.relativeVelocity, normal));
             }
-            if (speed < 0.3f) return;
+            // Scale sound directly by the physical shock (impulse / mass = delta-v) received by this piece
+            float impulseMag = collision.impulse.magnitude;
+            float deltaV = (Rb != null && impulseMag > 0.0001f)
+                ? impulseMag / Mathf.Max(0.1f, Rb.mass)
+                : speed;
+            if (deltaV < 0.35f) return;
 
-            float intensity = Mathf.Clamp01(speed / 12f);
-            AudioSynth.Instance?.PlayWoodClack(intensity);
+            float intensity = Mathf.Clamp01(deltaV / 16f);
+            AudioSynth.Instance?.PlayPieceHit(intensity);
             bool isNetServer = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.IsListening;
-            if (isNetServer && Time.unscaledTime - _lastNetClackTime >= 0.045f)
+            if (isNetServer && (Time.unscaledTime - _lastNetClackTime >= 0.04f || intensity > _lastNetClackIntensity + 0.12f))
             {
                 _lastNetClackTime = Time.unscaledTime;
-                CarromNetworkGame.Instance?.NotifyClackRpc(intensity);
+                _lastNetClackIntensity = intensity;
+                CarromNetworkGame.Instance?.NotifyClackRpc(intensity, true);
             }
 
             if (pieceType == PieceType.Striker && speed > 5.0f && collision.contactCount > 0)
